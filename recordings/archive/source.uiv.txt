@@ -1,0 +1,261 @@
+// Ui.Vision JS script - modern JavaScript
+// (let/const, arrows, `template literals`, destructuring, for...of, classes;
+//  no async/await - every uiv.* call already waits for its command)
+// FIND, DOM world (locators: css= id= name= link= xpath= ; bare string = css):
+//   uiv.$('css=h1')            -> FIRST match {x, y, rect, text, value, ...}
+//   uiv.$$('css=tr')           -> ALL matches (array)
+//   All find in every frame (even cross-origin) + open shadow roots,
+//   auto-wait and throw if nothing appears ({timeout: 5, required: false}).
+// FIND, VISUAL world (pixels - anything the eye sees):
+//   uiv.findImage('button.png')      -> first computer-vision match
+//   uiv.ocr.findText('Checkout')        -> first OCR text match
+// ACT - pick the tier that fits; they differ in what the page believes:
+//   uiv.page.fill('id=email', 'a@b.com')     FASTEST: fills a field in ONE step
+//   uiv.page.click('css=#buy')               synthetic event; some sites ignore it
+//   uiv.browser.click('css=#buy')           TRUSTED click (CDP), no XModule
+//   uiv.browser.click(uiv.findImage('buy.png'))   a visual click is always explicit
+//   uiv.browser.type('text')                keystrokes into the FOCUSED element
+//   uiv.desktop.mouse.click(m) / .type(t)         real OS input (XModule, screen px)
+//   3+ calls of the same tier in a row? Alias it once and keep it readable:
+//     const p = uiv.page, b = uiv.browser, x = uiv.desktop;
+//     p.type('id=email', 'a@b.com');  b.click(uiv.findImage('buy.png'));
+// NAVIGATE: uiv.goto(url)   uiv.evaluate('return document.title')
+//           the current URL is uiv.evaluate('return location.href') — !URL is table-macros-only
+// MISC: uiv.log(msg, 'green')   uiv.sleep('1s')   uiv.getVar('!LASTCOMMANDOK')   uiv.setVar('n', 1)
+//       uiv.exit('reason')  -> end the run EARLY AS A SUCCESS (guard clauses;
+//       a failed check still uses throw new Error(...))
+// FILES (the CSV/TXT tab): uiv.csv.read/write/append   parsed rows as 2D arrays
+//        uiv.text.read/write   the same files RAW - one-per-line lists:
+//        uiv.text.read('prompts.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+// Long forms with options: uiv.findElements / findImages / ocr.findTexts
+// LEGACY bridge (any classic command): uiv.run(command, target, value)
+
+uiv.goto('https://ui.vision/');
+const title = uiv.evaluate('return document.title');
+uiv.log(`Page title: ${title}`);
+
+const headlines = uiv.$$('css=h2', { required: false });
+uiv.log(`Found ${headlines.length} h2 elements`);
+
+headlines.slice(0, 3).forEach((h, i) => {
+  uiv.log(`h2 #${i + 1}: ${h.text}`);
+});
+
+if (headlines.length > 0 && uiv.getVar('!BROWSER') !== 'firefox') {
+  // hover the first one — CDP input, so Chrome/Edge only
+  uiv.browser.hover(headlines[0]);
+}
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.page.click('xpath=/html/body/header/nav/div[2]/button[2]');
+uiv.page.click('xpath=//*[@id="_R_rnb_"]/div[2]/button');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div[2]');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[3]/div/div/div[2]/div/div/button/span');
+uiv.page.click('id=base-ui-_R_rdiunnb_');
+uiv.page.click('linkText=Launch tool');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/article[2]/div[2]/button');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[4]/div/button');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div/div/input');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[2]/label/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/div[2]/label/div/div/input', 'https://www.wasender.com');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label/div/input', 'Abdullah awan');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label[2]/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label[2]/div/input', 'jdiwjdiopwd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select');
+uiv.page.selectOption('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select', 'Paid');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset[2]/div/button[2]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset[2]/div/button');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset/div/button[7]');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button[2]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label/div/textarea', 'dnwndiqwjdpqwdiqwpd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/label/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/label/div/textarea', 'dindipqwdjwqd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/label[2]/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/label[2]/div/textarea', 'jpdjqwpdjqpwd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/label/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/label/div/input', 'jodpjwopdjqwpdoqwjdpo');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[3]/div/div[2]/input');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[3]/div[2]/div[2]/input');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button[3]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div/div/div');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/div/div/input', 'C:\\fakepath\\brand-logo-presentation--horizontal-lockup--minima (2).jpg');
+uiv.page.click('css=#tool-submit-form > div > div:nth-child(2) > div > div > div > svg > path:nth-child(2)');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/input', 'C:\\fakepath\\brand-logo-presentation--horizontal-lockup--minima.jpg');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div/button');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[2]/label/div/div/input');
+uiv.goto('https://www.nxgntools.com/launches/new');
+uiv.goto('https://www.nxgntools.com/launches/new');
+uiv.goto('https://www.nxgntools.com/launches/new');
+uiv.goto('https://www.nxgntools.com/launches/new');
+uiv.goto('https://www.nxgntools.com/launches/new');
+uiv.page.click('xpath=//*[@id="base-ui-_r_e_"]/span[2]');
+uiv.page.click('xpath=/html/body/div[2]/main/div/ol/li[3]/div/span');
+uiv.page.click('xpath=/html/body/div[2]/main/div/ol/li[3]/div/span');
+uiv.page.click('xpath=//*[@id="base-ui-_r_e_"]/span[2]');
+uiv.page.click('id=base-ui-_r_11_');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.goto('https://www.nxgntools.com/');
+uiv.page.click('xpath=/html/body/header/nav/div[2]/button[2]');
+uiv.page.click('xpath=//*[@id="_R_rnb_"]/div[2]/button');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[3]/div/div/div[2]/div/div/button/div[3]');
+uiv.page.click('css=#base-ui-_R_rdiunnb_ > svg');
+uiv.page.click('linkText=Launch tool');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/article/div[2]/button');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[4]/div/button');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[2]/label/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/div[2]/label/div/div/input', 'https://www.wasenderplus.com');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label/div/input', 'idwjiwpdwq');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label[2]/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label[2]/div/input', 'wjdopwjdopqwd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select');
+uiv.page.selectOption('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select', 'Paid');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div[3]/label[2]/div/select');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset/div/button[7]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset[2]/div/button[4]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/fieldset[2]/div/button[3]');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button[2]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/label/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/label/div/textarea', 'ndknkdwldwq');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/label/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/label/div/textarea', 'wjdwjdqwd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/label[2]/div/textarea');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/label[2]/div/textarea', 'ndkwndqwdnqw');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/label/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/label/div/input', 'wd;dm;wd');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[3]/div/div[2]/input');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[3]/div[2]/div[2]/input');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button[3]');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div/div/div');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div/div/div/input', 'C:\\fakepath\\minimal-abstract-geometric-logo-icon--single-cente (5).jpg');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/div');
+uiv.page.click('xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/input');
+uiv.page.fill('xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/input', 'C:\\fakepath\\minimal-abstract-geometric-logo-icon--single-cente.jpg');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/div/button[4]');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div/button');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div/button/div/p');
+uiv.page.click('xpath=/html/body/div[2]/main/section/div/div[2]/button');
+uiv.page.click('linkText=View your launch');
+uiv.page.click('xpath=/html/body/div[2]/main/header/div[2]/a/span');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.page.click('linkText=Submit Product');
+uiv.page.click('xpath=/html/body/main/section/a/span');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div[2]');
+uiv.page.click('id=url');
+uiv.page.fill('id=url', 'www.vixeldigitals.com');
+uiv.page.click('xpath=/html/body/div/main/div/form/div');
+uiv.page.click('id=name');
+uiv.page.fill('id=name', 'eccomerce store');
+uiv.page.click('id=tagline');
+uiv.page.fill('id=tagline', 'wdwd');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div/label[2]/span[3]');
+uiv.page.click('id=logo');
+uiv.page.fill('id=logo', 'C:\\fakepath\\brand-logo-presentation--horizontal-lockup--minima (1).jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div[2]/div[2]');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div[2]/div[2]/button');
+uiv.page.click('id=screenshots');
+uiv.page.fill('id=screenshots', 'C:\\fakepath\\brand-logo-presentation--horizontal-lockup--minima (3).jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div[6]');
+uiv.page.fill('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea', 'djklbdliqwd jqdhiqwldbqw jghdoqwbd');
+uiv.page.click('id=categoryId');
+uiv.page.click('id=categoryId');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div[6]');
+uiv.page.fill('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea', ' bjkdbjwd ghidhqwdl bdjbwqdl bdjbqwd qbudqwdo bduqwbd duqbdwo dboqwdh bdobwdo jdwgqwd jbwduqwbd jbdjbqwbd jdbjqwd wbdqwdb bwdjqbwd qjdbjqwdb qwdjbqdqw');
+uiv.page.fill('id=terms', 'on');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/div/label/span');
+uiv.page.click('id=terms');
+uiv.page.click('id=submit-btn');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.page.click('linkText=Submit Product');
+uiv.page.click('xpath=/html/body/main/section/a/span');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div');
+uiv.page.click('id=url');
+uiv.page.fill('id=url', 'https://www.udemy.com/certificate/UC-5e86b71b-bd9c-444d-aa6d-b701bc3c183d/');
+uiv.page.click('id=name');
+uiv.page.fill('id=name', 'abdullah awan');
+uiv.page.click('id=tagline');
+uiv.page.fill('id=tagline', 'wdwd');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div/label[2]');
+uiv.page.click('id=logo');
+uiv.page.fill('id=logo', 'C:\\fakepath\\app-icon--a-rounded-square-tile-in-solid-indigo-wi.jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div[2]/div[2]/button');
+uiv.page.click('id=screenshots');
+uiv.page.fill('id=screenshots', 'C:\\fakepath\\recolor-the-entire-logo--symbol-and--chatbursts--w.jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div[6]/div/div/div');
+uiv.page.fill('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea', 'nkdlnqwkdl bidbqwd idbwd bqdbwd');
+uiv.page.click('id=categoryId');
+uiv.page.click('id=categoryId');
+uiv.page.fill('id=terms', 'on');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/div/label');
+uiv.page.click('id=terms');
+uiv.page.click('id=submit-btn');
+uiv.page.click('xpath=/html/body/div/main/div/div[2]/a/span[2]/span');
+uiv.page.click('xpath=//*[@id="configure-launch"]/div/form');
+uiv.page.click('css=#configure-launch > a > svg');
+uiv.page.click('xpath=/html/body/div/main/div/div[2]/a[5]/span[2]');
+uiv.page.fill('name=tier', 'free');
+uiv.page.click('xpath=//*[@id="configure-launch"]/div/form/div/label/span[3]/span[3]');
+uiv.page.click('name=tier');
+uiv.page.click('xpath=//*[@id="configure-launch"]/div/form/div[3]/button/span[2]');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.goto('https://www.tinylaunch.com/');
+uiv.page.click('linkText=Submit Product');
+uiv.page.click('linkText=Login with Google');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div[2]');
+uiv.page.click('id=url');
+uiv.page.fill('id=url', 'https://www.udemy.com/certificate/UC-5e86b71b-bd9c-444d-aa6d-b701bc3c183d/');
+uiv.page.click('id=name');
+uiv.page.fill('id=name', 'abdullah awan');
+uiv.page.click('xpath=/html/body/div/main/div/form/div');
+uiv.page.click('id=tagline');
+uiv.page.fill('id=tagline', 'wdwd');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div/label[2]/span[3]/span[2]');
+uiv.page.click('id=logo');
+uiv.page.fill('id=logo', 'C:\\fakepath\\app-icon--a-rounded-square-tile-in-solid-indigo-wi.jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[3]/div/div[2]/div[2]/button');
+uiv.page.click('id=screenshots');
+uiv.page.fill('id=screenshots', 'C:\\fakepath\\brand-logo-presentation--horizontal-lockup--minima (3).jpg');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div[6]');
+uiv.page.fill('xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea', 'lbdiodh idqwiod bdoiqwd bhiodqwld biodbqwd bdbqwd bioqdbqw');
+uiv.page.click('id=categoryId');
+uiv.page.fill('id=terms', 'on');
+uiv.page.click('id=categoryId');
+uiv.page.click('xpath=/html/body/div/main/div/form/div/div/label');
+uiv.page.click('id=terms');
+uiv.page.click('id=submit-btn');
+uiv.page.click('xpath=/html/body/div/main/div/div[2]/a[8]/span[2]/span');
+uiv.page.fill('name=tier', 'free');
+uiv.page.click('xpath=//*[@id="configure-launch"]/div/form/div/label/span[3]');
+uiv.page.click('name=tier');
+uiv.page.click('xpath=//*[@id="configure-launch"]/div/form/div[3]/button/span[2]/span');

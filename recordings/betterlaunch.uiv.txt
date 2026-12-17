@@ -1,0 +1,27 @@
+uiv.goto('https://www.betterlaunch.co/dashboard/products');
+
+uiv.page.click('linkText=Submit a product');
+
+uiv.page.click('xpath=/html/body/main/div/div/form/div/div/div/div/input');
+
+uiv.page.fill('xpath=/html/body/main/div/div/form/div/div/div/div/input', 'https://wasenderplus.com/');
+
+uiv.sleep(5000);
+
+uiv.page.click('xpath=/html/body/main/div/div/form/div/div/div/div/button/span');
+
+uiv.sleep(30000);
+
+uiv.page.click('xpath=/html/body/main/div/div/form/div[2]/div/button');
+
+uiv.sleep(5000);
+
+uiv.page.click("xpath=//button[contains(normalize-space(.),'Earliest open free slot')]");
+
+uiv.sleep(5000);
+
+uiv.page.click("xpath=//button[normalize-space(.)='Launch for free']");
+
+uiv.sleep(5000);
+
+uiv.page.click('xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button');

@@ -1,0 +1,39 @@
+{
+  "name": "launchhub-recorder",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Next.js recording workspace with indexed product library, campaigns and Chrome runner",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "dev": "npm run extension:build && next dev --hostname 127.0.0.1",
+    "start": "next start --hostname 127.0.0.1",
+    "extension:build": "node scripts/build-extension.mjs",
+    "test": "node --test tests/*.test.js tests/*.test.mjs extension/tests/*.test.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "backup": "node scripts/backup.mjs",
+    "import:data": "node scripts/import-data.mjs",
+    "operator": "node scripts/operator.mjs",
+    "reset": "node scripts/reset.mjs",
+    "build": "npm run extension:build && next build",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "node scripts/migrate-workspace.mjs",
+    "test:api": "node --test tests/v200-next.test.mjs tests/workspace.test.mjs"
+  },
+  "dependencies": {
+    "next": "^16.0.10",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "tailwindcss": "^4.1.18",
+    "@tailwindcss/postcss": "^4.1.18",
+    "postcss": "^8.5.6",
+    "typescript": "^5.9.3",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0"
+  }
+}

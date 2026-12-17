@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "LaunchHub Recorder",
+  "version": "2.1.0",
+  "description": "Run the recordings saved on your LaunchHub server using your own form data and Chrome session.",
+  "minimum_chrome_version": "125",
+  "permissions": [
+    "debugger",
+    "storage",
+    "tabs",
+    "alarms",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "LaunchHub Recorder"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

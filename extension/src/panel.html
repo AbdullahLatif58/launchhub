@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LaunchHub</title><link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header><div class="logo">L</div><div><h1>LaunchHub</h1><p>Product submissions</p></div><span id="connection" class="pill">Connecting</span></header>
+  <main>
+    <section class="intro"><h2>Submit your product</h2><p>Choose a platform in LaunchHub, add your product details and select your website sign-in method. Start the submission once; follow its progress here.</p><button id="dashboard" class="primary">Open LaunchHub</button></section>
+    <div id="notice" class="notice" hidden role="status"></div>
+    <section><div class="section-title"><h2>Recent submissions</h2><button id="refresh" class="small">Refresh</button></div><div id="runs"><p class="empty">Open LaunchHub to connect your browser.</p></div></section>
+    <section class="help"><h2>When the website needs your help</h2><p>Google sign-in matches your supplied email automatically when possible. Complete any remaining permissions or verification in the website tab. Your submission keeps its place.</p><p>Keep Chrome’s automation banner open while a submission runs.</p></section>
+    <footer id="version"></footer>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

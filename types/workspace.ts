@@ -1,0 +1,13 @@
+export type Asset = {assetId:string; name?:string; type?:string; size?:number};
+export type FieldValue = string | boolean | string[] | Asset | Asset[] | null | undefined;
+export type FieldValues = Record<string,FieldValue>;
+export interface FieldConfig {id:string;label:string;type:'text'|'textarea'|'url'|'email'|'number'|'file'|'list'|'boolean'|'fixed'|'select';required?:boolean;multiple?:boolean;maxItems?:number;maxFileBytes?:number;mustAccept?:boolean;allowBlankRows?:boolean;help?:string;fixedValue?:string;defaultValue?:FieldValue;widget?:'text'|'textarea'|'dropdown'|'radio'|'multiselect';options?:{label:string;value:string}[];productKey?:string;transform?:'none'|'trim'|'lowercase';visibleWhen?:{fieldId:string;equals:string|boolean|number};validation?:{minLength?:number;maxLength?:number}}
+export interface RecipeSummary {id:string;name:string;origin:string;startUrl:string;stepCount:number;fieldCount:number;revision:number;createdAt:string;updatedAt:string}
+export interface Signin {mode?:'session'|'login'|'signup';alreadyLoggedIn:boolean;method:'existing'|'google'|'email-password';email:string;firstTime?:boolean}
+export interface Recipe extends RecipeSummary {fields:FieldConfig[];savedValues:FieldValues;formProfile?:string;layout?:'grid'|'single';signinRequired?:boolean;signinMethods?:Exclude<Signin['method'],'existing'>[];signinPreferences?:Signin;valuesSavedAt?:string}
+export interface Product {id:string;name:string;website:string;details:Record<string,unknown>;createdAt:string;updatedAt:string}
+export interface Campaign {id:string;name:string;jobs:number;created_at:string;updated_at:string}
+export interface QueueJob {id:string;campaignId:string|null;productId:string|null;recipeId:string;recipeName:string;recipeRevision:number;status:'queued'|'dispatching'|'active'|'finished'|'cancelled'|'attention';runId:string|null;runStatus:string|null;error:string|null;createdAt:string;updatedAt:string}
+export interface PageResult<T>{items:T[];total:number;page:number;limit:number}
+export interface RunSummary {id:string;recipeId:string;recipeName:string;status:string;cursor:number;stepCount:number;totalSteps:number;skippedCount?:number;requiresRestart?:boolean;pauseReason?:string;lastError?:string;currentStep?:{number:number;action:string};activeStep?:{index:number;startedAt:string};pendingIndex?:number;canSkip?:boolean;updatedAt?:string;createdAt?:string;tabId?:number;resultUrl?:string;confirmationText?:string;signin?:Signin;events?:{eventId?:string;index?:number;kind:string;message?:string;at?:string}[]}
+export interface WorkspaceState {recipes:RecipeSummary[];runs:RunSummary[];runner:Record<string,unknown>;bridgeToken?:string;version?:string}

@@ -1,0 +1,17 @@
+uiv.goto('https://shipgrowth.dev/');
+uiv.page.click('xpath=//*[@id="radix-_r_m_"]/div[3]/span');
+uiv.page.click('xpath=//html');
+uiv.page.click('xpath=/html/body/div[2]/header/div/div/div/div[2]/div/div[2]/span');
+uiv.page.click('xpath=//*[@id="radix-_r_ct_"]/div[2]/div/div/button/h3');
+uiv.run('selectWindow', 'tab=1');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[4]/div/div/div/div[2]/div[2]');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[3]/div/div/div[2]/div/div/button/div[3]');
+uiv.goto('https://shipgrowth.dev/submit/free-submit');
+uiv.page.click('id=pro-website');
+uiv.page.fill('id=pro-website', 'https://www.wasenderplus.com');
+uiv.page.click('xpath=/html/body/div[2]/div[3]/section/div/button');
+uiv.page.click('xpath=//html');
+uiv.page.click('xpath=//html');
+uiv.run('selectWindow', 'tab=0');
+uiv.page.click('xpath=/html/body/div[2]/div[3]/div/section[4]/div/div/button');
+uiv.page.click('xpath=//*[@id="radix-_r_t_"]/div[2]/button');

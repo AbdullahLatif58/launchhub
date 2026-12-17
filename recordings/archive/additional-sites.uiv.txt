@@ -1,0 +1,130 @@
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.goto('https\://www\.directree.io/');\
+uiv.page.click('linkText=Sign up');\
+uiv.page.click('xpath=/html/body/div[2]/div/div[2]/div/div[2]/button');\
+uiv.page.click('xpath=/html/body/div[2]/div/div[2]');\
+uiv.page.click('xpath=//\*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div[2]');\
+uiv.page.click('linkText=Submit a tool');\
+uiv.page.click('id=tool-url');\
+uiv.page.fill('id=tool-url', 'https\://www\.wasenderplus.com');\
+uiv.page.click('id=tool-url');\
+uiv.page.fill('id=tool-url', 'https\://www\.wasender.com');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/div[2]/div/button[2]/span[3]');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/button');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/div[6]/button/span');\
+uiv.page.click('xpath=/html/body/main/header/div/div/div/div/button/img');\
+uiv.page.click('linkText=Dashboard');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.goto('https\://www\.directree.io/submit');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/div/div[2]');\
+uiv.page.click('id=tool-url');\
+uiv.page.fill('id=tool-url', 'https\://www\.wasenderplus.com');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/div[2]/div/button[2]/span[4]');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/button');\
+uiv.page.click('xpath=/html/body/main/div/div[2]/div[7]/button');\
+uiv.page.click('xpath=/html/body/main/header/div/div/div/div/button/img');\
+uiv.page.click('linkText=Dashboard');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.goto('https\://alternativeto.net/');\
+uiv.page.click('css=#mainContent > header > div > div > div > div > div > span > span:nth-child(3) > button > svg > path');\
+uiv.page.click('xpath=/html/body/div[3]/div/div[2]/span/div/ul/li/a/div/span[2]');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset/div/label');\
+uiv.page.click('id=name');\
+uiv.page.click('id=name');\
+uiv.page.fill('id=name', 'wanserders');\
+uiv.page.click('id=websiteUrl');\
+uiv.page.fill('id=websiteUrl', 'https\://wasender.com/');\
+uiv.page.click('id=tagLine');\
+uiv.page.fill('id=tagLine', 'ndklnqdlkqw qwndkqwndlwqk ndlnqwdlkwq nd');\
+uiv.page.click('id=description');\
+uiv.page.fill('id=description', 'ndknqdwlkq kndklqndklqw kndklqndk nkldnlqwdn nbwdnlkqnwd kbndlknqwdl bdkqnwdl klbndklqnwd lknkldwnqwd klndklqnwd lbdklqwnd klbwdkqbd lbdlkqbwd lkqwdkqw lkbkldbnqw lkbdkwqd lknkdq lkdbqlkwd klbqwd qldb lwd lqdw');\
+uiv.page.click('id=licenseCost');\
+uiv.page.selectOption('id=licenseCost', 'Free');\
+uiv.page.click('id=licenseCost');\
+uiv.page.click('id=licenseCost');\
+uiv.page.selectOption('id=licenseCost', 'Freemium');\
+uiv.page.click('id=licenseCost');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset/div[8]/div');\
+uiv.page.click('id=licenseCost');\
+uiv.page.selectOption('id=licenseCost', 'Free for personal use');\
+uiv.page.click('id=licenseCost');\
+uiv.page.click('id=licenseCost');\
+uiv.page.selectOption('id=licenseCost', 'Commercial');\
+uiv.page.click('id=licenseCost');\
+uiv.page.click('xpath=//\*[@id="pricing-model"]/div');\
+uiv.page.click('id=licenseCost');\
+uiv.page.selectOption('id=licenseCost', 'Free');\
+uiv.page.click('id=licenseCost');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[2]/div/div/div');\
+uiv.page.click('xpath=//\*[@id="react-select-tags-option-0"]/div/span');\
+uiv.page.click('xpath=//\*[@id="react-select-tags-option-0"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div/div[2]');\
+uiv.page.click('xpath=//\*[@id="react-select-platforms-option-0"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div/div[2]');\
+uiv.page.click('xpath=//\*[@id="react-select-platforms-option-2"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div/div[3]');\
+uiv.page.click('xpath=//\*[@id="react-select-platforms-option-4"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div');\
+uiv.page.click('xpath=//\*[@id="react-select-platforms-option-5"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div/div[5]');\
+uiv.page.click('xpath=//\*[@id="react-select-platforms-option-6"]/div/span');\
+uiv.page.click('xpath=//\*[@id="platforms"]/div/div/div[6]');\
+uiv.page.click('id=react-select-platforms-option-8');\
+uiv.page.click('xpath=//\*[@id="creator"]/div/div/div[2]');\
+uiv.page.click('xpath=//\*[@id="react-select-creator-option-1"]/div/span');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select');\
+uiv.page.selectOption('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select', 'Facebook');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select');\
+uiv.page.click('id=socialLinks.1.url');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select');\
+uiv.page.selectOption('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select', 'LinkedIn');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/fieldset[5]/div/div[5]/select');\
+uiv.run('selectWindow', 'tab=1');\
+uiv.run('selectWindow', 'tab=0');\
+uiv.page.fill('id=socialLinks.10.url', 'https\://www\.linkedin.com/in/liz-a-296785187/');\
+uiv.page.click('xpath=//\*[@id="icon-screenshots"]/div/div/div/section');\
+uiv.page.click('name=iconImage');\
+uiv.page.fill('name=iconImage', 'C:\\\fakepath\\\brand-logo-presentation--horizontal-lockup--minima.jpg');\
+uiv.page.click('xpath=//\*[@id="icon-screenshots"]/section/p');\
+uiv.page.click('name=screenshot');\
+uiv.page.fill('name=screenshot', 'C:\\\fakepath\\\app-icon--a-rounded-square-tile-in-solid-indigo-wi.jpg');\
+uiv.page.click('id=changeLogNote');\
+uiv.page.click('xpath=//\*[@id="mainContent"]/div[2]/div[2]/form/div[2]/div/div[2]/div[2]/button');\
+uiv.page.click('id=search-alternative');

@@ -1,0 +1,11 @@
+uiv.goto('https://www.directree.io/login');
+uiv.page.click('xpath=/html/body/div[2]/div/div[2]/div/div[2]/button');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li[2]/div/div/div/div[2]/div[2]');
+uiv.page.click('linkText=Submit a tool');
+uiv.page.click('id=tool-url');
+uiv.page.fill('id=tool-url', 'https://www.wasender.com');
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/div[2]/div/button[2]/span[4]');
+uiv.page.click('xpath=/html/body/main/div/div[2]/form/button');
+uiv.page.click('xpath=/html/body/main/div/div[2]/div[6]/button/span');
+uiv.page.click('xpath=/html/body/main/header/div/div/div/div/button/img');
+uiv.page.click('linkText=Dashboard');

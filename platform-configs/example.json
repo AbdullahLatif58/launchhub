@@ -1,0 +1,12 @@
+{
+  "name": "Example directory",
+  "layout": "grid",
+  "signinRequired": true,
+  "fields": [
+    {"id":"f001","label":"Product name","productKey":"name","required":true,"transform":"trim","validation":{"minLength":2,"maxLength":100}},
+    {"id":"f002","label":"Website URL","productKey":"website","required":true},
+    {"id":"f003","label":"Description","productKey":"description","widget":"textarea","validation":{"maxLength":2000}},
+    {"id":"f004","label":"Product type","productKey":"productType","widget":"dropdown","options":[{"value":"SaaS","label":"SaaS"},{"value":"Other","label":"Other"}],"defaultValue":"SaaS","required":false}
+  ],
+  "success": {"target":"id=receipt","text":"Submitted for review"}
+}

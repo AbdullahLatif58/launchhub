@@ -1,0 +1,26 @@
+uiv.goto('https://curateclick.com/');
+uiv.goto('https://curateclick.com/');
+uiv.page.click('xpath=/html/body/div[2]/header/div/div[2]/button');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li/div/div/div/div[2]/div[2]');
+uiv.page.click('xpath=//*[@id="yDmH0d"]/c-wiz/main/div[3]/div/div/div[2]/div/div/button/div[3]');
+uiv.page.click('xpath=//*[@id="main-content"]/div/div');
+uiv.page.click('linkText=Submit a product');
+uiv.page.click('xpath=//*[@id="main-content"]/div/div/div[3]/div/div/div/div[2]/button');
+uiv.page.click('id=_r_e_-form-item');
+uiv.page.fill('id=_r_e_-form-item', 'https://www.wasenders.com');
+uiv.page.click('id=_r_f_-form-item');
+uiv.page.fill('id=_r_f_-form-item', 'Abdulah awan');
+uiv.page.click('xpath=//*[@id="main-content"]/div/div/div[2]/div[2]/form/div[3]');
+uiv.page.click('id=_r_g_-form-item');
+uiv.page.fill('id=_r_g_-form-item', 'bsbas bdlasbdkl sdlasdb sdbaskdba hjkdasbdj sdljkaskdh slkas di jasbjfkas bjkjsdf jkgsgkfsd bvsdfkjdsf');
+uiv.page.click('id=_r_h_-category');
+
+uiv.page.click('id=_r_h_-pricing');
+uiv.page.click('id=_r_h_-pricing');
+uiv.page.click('id=_r_h_-pricing');
+uiv.page.selectOption('id=_r_h_-pricing', 'Freemium');
+uiv.page.click('id=_r_h_-pricing');
+uiv.page.click('id=_r_h_-tags');
+uiv.page.fill('id=_r_h_-tags', 'hello');
+uiv.page.click('xpath=//*[@id="main-content"]/div/div/div[2]/div[2]/form/div[6]/button');
+uiv.page.click('xpath=//*[@id="radix-_r_j_"]/div[4]/button');
