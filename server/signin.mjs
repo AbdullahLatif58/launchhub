@@ -6,13 +6,15 @@ export function normalizeSignin(value) {
   if (typeof value !== 'object' || Array.isArray(value)) fail('Choose your website sign-in preference.');
   if ('password' in value || 'secret' in value) fail('Send a password only through the temporary credentials endpoint.');
   if(value.mode!==undefined) {
-    if(!['session','login','signup'].includes(value.mode))fail('Choose a website account mode.');
+    if(!['session','login','signup','auto'].includes(value.mode))fail('Choose a website account mode.');
     const alreadyLoggedIn=value.mode==='session';
     const method=alreadyLoggedIn?'existing':value.method;
     if(!alreadyLoggedIn&&!['google','email-password'].includes(method))fail('Choose Google or email and password.');
     const email=alreadyLoggedIn?'':typeof value.email==='string'?value.email.trim():'';
     if(!alreadyLoggedIn&&(email.length>320||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))fail('Enter a valid sign-in email.');
-    return {mode:value.mode,alreadyLoggedIn,method,email,firstTime:value.mode==='signup'};
+    const authPreference=value.authPreference;
+    if(authPreference!==undefined&&!['already_logged_in','login_first','signup_first','auto_detect'].includes(authPreference))fail('Choose a campaign authentication preference.');
+    return {mode:value.mode,alreadyLoggedIn,method,email,...(authPreference?{authPreference}:{}),firstTime:value.mode==='signup'||authPreference==='signup_first'};
   }
   if (typeof value.alreadyLoggedIn !== 'boolean' || !METHODS.has(value.method)) fail('Choose whether you are signed in and the sign-in method.');
   const email = typeof value.email === 'string' ? value.email.trim() : '';

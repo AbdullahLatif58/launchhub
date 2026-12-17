@@ -62,10 +62,7 @@ export const submissionPlatforms = [
 
     {op:'wait', milliseconds:5000},
 
-    publish(
-      'xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button',
-      targetReceipt
-    ),
+    
   ],
  },
  {
@@ -154,21 +151,6 @@ export const submissionPlatforms = [
    fill('description','input=A longer description|A paragraph for the listing page. Who it is for, what it replaces, why you built it.'),
    fill('email','input=Your email|Email'),
    publish('role=button:Submit|Submit startup|Submit for review|Launch now',targetReceipt),
-  ],
- },
- {
-  id:'launchllama',name:'Launch Llama',origin:'https://tools.launchllama.co',path:'/submit',
-  ready:'platform=llama-session',openLogin:'platform=login',
-  fields:[
-   url(),logo(false),field('name','Name'),field('tagline','One line description','text',{validation:{maxLength:60}}),
-   field('audience','Who is it for?','textarea',{validation:{minLength:20}}),field('founder','Add a bit about yourself','textarea',{validation:{minLength:20}}),
-   optional('rankroo','Join the Rankroo waitlist','boolean'),
-  ],
-  steps:[
-   fill('website','id=website'),click(next),wait('id=founder-audience',120000),upload('logo','upload=Logo'),
-   fill('name','id=name'),fill('tagline','id=tagline'),by('type','audience','id=founder-audience'),by('type','founder','id=founder-why'),
-   check('rankroo','id=rankroo-opt-in'),click(next),
-   review('any=role=heading:Support the community first||role=button:Get Featured||role=button:List for free, reviewed in about 4 weeks','Choose the live Launch Llama plan and complete any community or badge requirements in the website. The recording ends after listing details.'),
   ],
  },
  {

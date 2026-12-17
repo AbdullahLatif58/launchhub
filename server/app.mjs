@@ -1,5 +1,5 @@
-import {patchFourSites} from './sites/four-fixes.mjs';
-import {patchLateSites} from './sites/late-fixes.mjs';
+import {patchFourSites} from './platforms/adapters/sites/four-fixes.mjs';
+import {patchLateSites} from './platforms/adapters/sites/late-fixes.mjs';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -8,18 +8,33 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { Store } from './store.mjs';
 import { WorkspaceDatabase, mapProduct } from './workspace/database.mjs';
+import {PrismaWorkspaceDatabase} from './workspace/prisma-database.mjs';
+import {isPostgresConfigured} from './db/prisma.mjs';
+import {PlatformWorkflowService, controlWorkflow} from './platforms/workflows/service.mjs';
+import {analyzePlatformRequirements} from './platforms/requirements/analyzer.mjs';
+import {UseCaseService} from './use-cases/service.mjs';
+import {createPlatformAdapter} from './platforms/adapters/registry.mjs';
+import {getPrisma} from './db/prisma.mjs';
+import {publicDatabaseError} from './db/errors.mjs';
+import {PlatformAccountService} from './platforms/auth/accounts.mjs';
+import {isSyntheticPlatformRecipe} from './platforms/is-synthetic.mjs';
+import {encryptCredentialForExtension} from './platforms/auth/credential-transport.mjs';
+import {platformAuthConfiguration,createPlatformAuthAdapter,platformKeyForRecipe} from './platforms/auth/platform-adapters.mjs';
+import {createAppSession,currentUser,createExtensionToken,extensionUser,SESSION_COOKIE,setCookie} from './auth/sessions.mjs';
+import {hashPassword,verifyPassword,validateCredentials} from './auth/passwords.mjs';
+import {startGoogleAuth,finishGoogleAuth} from './auth/google-oauth.mjs';
 import { fieldMetadata, mappingKey, productFieldCatalog } from './workspace/fields.mjs';
-import { compileRecording } from '../shared/recording.js';
-import { expandRecordedRepeats } from './repeaters.mjs';
+import { compileRecording } from './src/shared/recording.js';
+import { expandRecordedRepeats } from './recordings/repeaters.mjs';
 import { normalizeSignin, temporaryCredentials } from './signin.mjs';
-import { configureAIPulse, configureFindASaaS, configureFindasaasSession, configureCurateclick, fixAIPulsePricing, validPrice } from './site-updates.mjs';
+import { configureAIPulse, configureFindASaaS, configureFindasaasSession, configureCurateclick, fixAIPulsePricing, validPrice } from './platforms/adapters/site-updates.mjs';
 
-import {patchCurateclick,patchCurateclickFinal,normalizeCurateTags} from './sites/curateclick.mjs';
-import {configureNoonlaunch,patchNoonlaunchSession} from './sites/noonlaunch.mjs';
-import {configureShipgrowth,patchShipgrowthAuth} from './sites/shipgrowth.mjs';
-import {patchFindasaas,patchFindasaasSubmission} from './sites/findasaas.mjs';
+import {patchCurateclick,patchCurateclickFinal,normalizeCurateTags} from './platforms/adapters/sites/curateclick.mjs';
+import {configureNoonlaunch,patchNoonlaunchSession} from './platforms/adapters/sites/noonlaunch.mjs';
+import {configureShipgrowth,patchShipgrowthAuth} from './platforms/adapters/sites/shipgrowth.mjs';
+import {patchFindasaas,patchFindasaasSubmission} from './platforms/adapters/sites/findasaas.mjs';
 
-import {submissionPlatforms,configureSubmissionPlatform} from './sites/submission-platforms.mjs';
+import {submissionPlatforms,configureSubmissionPlatform} from './platforms/adapters/sites/submission-platforms.mjs';
 
 export const VERSION = '2.1.0';
 const COMPILER_VERSION = 2;
@@ -73,9 +88,25 @@ function getRun(data, id) { const run = data.runs[id]; check(run,404,'Run not fo
 function recipeSummary(recipe) {
   return { id:recipe.id, name:recipe.name, origin:recipe.origin, startUrl:recipe.startUrl, stepCount:recipe.steps.length, fieldCount:recipe.fields.length, revision:recipe.revision, createdAt:recipe.createdAt, updatedAt:recipe.updatedAt };
 }
+function isLaunchLlamaCatalogEntry(recipe) {
+  return recipe.submissionPlatform === true &&
+    new URL(recipe.origin).hostname.replace(/^www\./,'') === 'tools.launchllama.co';
+}
+function activePlatformCatalog(data){
+  const latest=new Map();
+  for(const recipe of Object.values(data.recipes))if(!recipe.archived&&!isLaunchLlamaCatalogEntry(recipe)&&!isSyntheticPlatformRecipe(recipe))latest.set(platformKeyForRecipe(recipe),recipe);
+  return [...latest.entries()].filter(([key])=>key).map(([platformKey,recipe])=>{
+    const config=platformAuthConfiguration(recipe);
+    return {id:recipe.id,platformKey,name:recipe.name,origin:recipe.origin,authModes:['session',...config.supportedMethods],loginUrl:config.loginUrl,signupUrl:config.signupUrl};
+  }).sort((a,b)=>a.name.localeCompare(b.name));
+}
 function currentStep(run) {
   const step=run.steps[run.cursor];
   return step ? {number:run.cursor+1,action:step.op} : null;
+}
+function newestRunFirst(a,b) {
+  const timestamp=run=>String(run.createdAt||run.updatedAt||run.startedAt||'');
+  return timestamp(b).localeCompare(timestamp(a));
 }
 function clientError(run) {
   if(!run.lastError)return null;
@@ -97,7 +128,8 @@ function canSkip(run) {
     !['PAYMENT_REQUIRED','SUBMISSION_UNCERTAIN','HUMAN_REQUIRED','WEBSITE_REVIEW'].includes(run.events.at(-1)?.details?.code);
 }
 function runSummary(run) {
-  return { skippedCount:run.events.filter(e=>e.kind==='step_skipped').length,canSkip:canSkip(run), id:run.id, recipeId:run.recipeId, recipeName:run.recipeName, status:run.status, cursor:run.cursor, totalSteps:run.steps.length, stepCount:run.steps.length, currentStep:currentStep(run), createdAt:run.createdAt, updatedAt:run.updatedAt, lastError:clientError(run), activeStep:run.activeStep?{index:run.activeStep.index,startedAt:run.activeStep.startedAt}:null, pendingIndex:run.activeStep?.index, pauseReason:run.pauseReason, control:run.control, tabId:run.tabId, resultUrl:run.resultUrl,confirmationText:run.confirmationText||null,signin:run.signin||null,requiresRestart:!!run.requiresRestart };
+  const signin=run.signin?{mode:run.signin.mode,alreadyLoggedIn:run.signin.alreadyLoggedIn,method:run.signin.method,email:''}:null;
+  return { skippedCount:run.events.filter(e=>e.kind==='step_skipped').length,canSkip:canSkip(run), id:run.id, recipeId:run.recipeId, recipeName:run.recipeName, status:run.status, cursor:run.cursor, totalSteps:run.steps.length, stepCount:run.steps.length, currentStep:currentStep(run), createdAt:run.createdAt, updatedAt:run.updatedAt, lastError:clientError(run), activeStep:run.activeStep?{index:run.activeStep.index,startedAt:run.activeStep.startedAt}:null, pendingIndex:run.activeStep?.index, pauseReason:run.pauseReason, control:run.control, tabId:run.tabId, resultUrl:run.resultUrl,confirmationText:run.confirmationText||null,signin,requiresRestart:!!run.requiresRestart };
 }
 function clientRecipe(recipe) {
   return {...recipeSummary(recipe),formProfile:recipe.formProfile||null,layout:recipe.layout||(recipe.formProfile==='aipulse-v140'?'single':'grid'),signinRequired:recipe.signinRequired!==false,signinMethods:recipe.signinMethods,fields:recipe.fields.map(f=>{const {id,label,type,required,multiple,maxItems,maxFileBytes,allowBlankRows,mustAccept,help,fixedValue,defaultValue,widget,options,visibleWhen,transform,validation}=f;return {id,label,type,required,multiple,maxItems,maxFileBytes,allowBlankRows,mustAccept,help,fixedValue,defaultValue,widget,options,visibleWhen,transform,validation,productKey:mappingKey(f,recipe)}}),savedValues:copy(recipe.savedValues),valuesSavedAt:recipe.valuesSavedAt||null,signinPreferences:copy(recipe.signinPreferences||null)};
@@ -221,6 +253,7 @@ function appendInfo(run, message, details) {
 }
 
 export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || join(ROOT,'data'), seed = true } = {}) {
+  if(!isPostgresConfigured()&&process.env.NODE_ENV!=='test'&&process.env.NODE_TEST_CONTEXT===undefined)throw new Error('RWLA_DATABASE_URL is required for LaunchHub runtime storage. SQLite and JSON stores are reserved for isolated tests and migration tools.');
   const store = await new Store(dataDir).init();
   const operatorKeyPath=join(store.directory,'operator.key');
   try { await writeFile(operatorKeyPath,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'}); }
@@ -229,6 +262,21 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
   check(/^[a-f0-9]{64}$/.test(operatorToken),500,'Invalid local operator key.');
   const credentials=temporaryCredentials();
   const runner = { lastSeen:null,extensionId:null,activeRunId:null,version:null };
+  const interruptedLegacyRuns=Object.values(store.data.runs).filter(run=>run.status==='running'&&!run.queueJobId);
+  if(interruptedLegacyRuns.length)await store.mutate(data=>{
+    for(const run of interruptedLegacyRuns){
+      const current=data.runs[run.id];if(!current||current.status!=='running')continue;
+      current.status='paused';current.control='pause';current.pauseReason='restart';
+      current.lastError='LaunchHub restarted during this submission. Inspect the website and current step before resuming.';
+      appendInfo(current,current.lastError);
+    }
+  });
+  // Legacy seeds and in-place upgrades are only valid for a brand new store.
+  // Existing recording definitions are not reseeded or rewritten on startup.
+  // Unowned legacy runs are paused above because this process has no runner checkpoint.
+  const freshStoreAtStartup = Object.keys(store.data.recipes).length === 0 &&
+    Object.keys(store.data.runs).length === 0 && Object.keys(store.data.sources).length === 0;
+  if (seed && freshStoreAtStartup) {
   if(Object.values(store.data.recipes).some(recipe=>recipe.compilerVersion!==COMPILER_VERSION)) {
     try { await writeFile(join(store.directory,'store.before-v1.1.0.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'}); }
     catch(error) { if(error.code!=='EEXIST')throw error; }
@@ -403,7 +451,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
   if(seed && !store.data.submissionPlatformsSeeded) {
     const sources = new Map();
     for(const spec of submissionPlatforms) {
-      const raw=spec.id==='betterlaunch'?'betterlaunch.uiv.txt':spec.id==='tinylaunch'?'tinylaunch-profile.uiv.txt':null;
+      const raw=spec.id==='betterlaunch'?'betterlaunch.uiv.txt':null;
       const source=raw ? await readFile(join(ROOT,'recordings',raw),'utf8') : `uiv.goto('${spec.origin}/');`;
       const compiled=compile(source.replace(/^uiv\.page\.click\(''\);\r?$/gm,''),spec.name);
       check(!compiled.errors.length&&compiled.candidates.length===1,500,`Cannot load ${spec.name} platform source.`);
@@ -434,9 +482,10 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       data.submissionPlatformsSeeded=true;
     });
   }
+  }
   let workspace=null;
-  function getWorkspace(){if(!workspace){workspace=new WorkspaceDatabase(store.directory,ROOT);workspace.importDrafts(store.data.recipes);workspace.recover(store.data.runs);}return workspace;}
-  async function createRun(body,queueJobId){
+  async function getWorkspace(){if(!workspace)workspace=(async()=>{const db=isPostgresConfigured()?await PrismaWorkspaceDatabase.open(store.directory,ROOT):new WorkspaceDatabase(store.directory,ROOT);await db.importDrafts(store.data.recipes);await db.recover(store.data.runs);return db;})().catch(error=>{workspace=null;throw error;});return workspace;}
+  async function createRun(body,queueJobId,metadata={}){
     check(body.password===undefined&&body.credentials===undefined,400,'Use the temporary credentials endpoint for a website password.');
     let signin=normalizeSignin(body.signin);
         const run=await store.mutate(data=>{
@@ -450,9 +499,43 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           try {steps=expandRecordedRepeats(recipe,values);}catch(error){throw httpError(422,error.message);}
           const run={id:`run_${randomUUID()}`,compilerVersion:COMPILER_VERSION,bindingVersion:2,recipeId:recipe.id,recipeName:recipe.name,recipeRevision:recipe.revision,sourceHash:recipe.sourceHash,origin:recipe.origin,startUrl:recipe.startUrl,allowedOrigins:recipe.allowedOrigins||[recipe.origin],steps,fields:copy(recipe.fields),authBlocks:copy(recipe.authBlocks||[]),values,signin,success:copy(recipe.success),status:'ready',cursor:0,activeStep:null,pendingIndex:null,control:null,pauseReason:null,events:[],createdAt:now(),updatedAt:now()};
           if(queueJobId)run.queueJobId=queueJobId;
-          data.runs[run.id]=run;recipe.savedValues=copy(values);recipe.signinPreferences=copy(signin);recipe.valuesSavedAt=now();return run;
+          if(metadata.userId)run.ownerUserId=metadata.userId;
+          if(metadata.platformAccountId)run.platformAccountId=metadata.platformAccountId;
+          if(metadata.platformAuth)run.platformAuth=copy(metadata.platformAuth);
+          if(metadata.workflowBatchId)run.workflowBatchId=metadata.workflowBatchId;
+          data.runs[run.id]=run;recipe.savedValues=copy(values);if(!metadata.platformAccountId)recipe.signinPreferences=copy(signin);recipe.valuesSavedAt=now();return run;
         });
     return run;
+  }
+  function workflowService(db,userId,accountService){
+    return new PlatformWorkflowService({database:db,recipes:store.data.recipes,userId,resolveAccount:accountService?(args=>accountService.resolve(args.userId,args.id,args.platformId)):null,validateValues:(recipe,values)=>normalizeValues(store.data,recipe,values)});
+  }
+  async function startWorkspaceJob(db,jobId,userId,workflowId){
+    const claim=await db.claim(jobId,store.data.runs,store.data.recipes,{userId,workflowId});
+    try{
+      const run=await createRun({recipeId:claim.recipeId||claim.recipe_id,values:claim.values,signin:claim.signin,expectedRevision:claim.recipeRevision||claim.recipe_revision},claim.id,{userId:claim.userId||userId,platformAccountId:claim.platformAccountId,platformAuth:claim.platformAuth,workflowBatchId:claim.workflowBatchId||claim.workflowId||workflowId});
+      await db.link(claim.id,run);return run;
+    }catch(error){await db.attention(claim.id,'Run creation interrupted or rejected. Review history before attempting again.');if(userId)await db.setQueueState(userId,'paused');throw error;}
+  }
+  async function retryWorkflowEntry(db,batchId,platformId,body,userId,accountService){
+    const current=await db.getWorkflow(batchId,store.data.runs,accountService?userId:undefined),entry=current.entries.find(item=>item.platformId===platformId);
+    check(entry,404,'Platform workflow entry not found.');check(entry.status==='failed',409,'Only a failed platform can be retried.');
+    const recipe=getRecipe(store.data,platformId),product=await db.getProduct(current.productId),adapter=createPlatformAdapter(recipe,{validateValues:(r,values)=>normalizeValues(store.data,r,values)}),validation=adapter.validateProduct(product),errors=[...validation.errors];
+    let signin,platformAccountId=null,platformAuth=null;
+    if(accountService){
+      try{
+        const selected=body.googleAccountId||body.accountIds?.google||body.accountIds?.[platformId],account=selected?await accountService.resolve(userId,selected,platformKeyForRecipe(recipe)):null;
+        if(!account)throw new Error(`Choose a configured ${recipe.name} account before retrying this platform.`);
+        const auth=createPlatformAuthAdapter(recipe),flow=body.flows?.[platformId]||(account.authMode==='session'?'session':'login');
+        const plan=flow==='signup'?await auth.signup(account):flow==='session'?await auth.useSession(account):await auth.login(account);
+        signin=plan.signin;platformAuth=plan.configuration;platformAccountId=account.id;
+      }catch(error){errors.push(error.message||'The selected platform account is unavailable.');}
+    }else{
+      try{signin=recipe.signinRequired===false?{mode:'session',alreadyLoggedIn:true,method:'existing',email:''}:normalizeSignin(body.signin);}catch(error){errors.push(error.message);}
+      if(!errors.length&&signin.mode&&signin.mode!=='session'&&recipe.signinMethods&&!recipe.signinMethods.includes(signin.method))errors.push(`This platform does not support ${signin.method} sign-in.`);
+    }
+    if(errors.length)return db.replaceWorkflowEntry(batchId,platformId,{status:'failed',errors},accountService?userId:undefined);
+    return db.replaceWorkflowEntry(batchId,platformId,{status:'queued',errors:[],job:{id:randomUUID(),recipe,productId:current.productId,values:validation.values,signin,platformAccountId,platformAuth,userId}},accountService?userId:undefined);
   }
   // Both the original Node regression server and Next route handler use this exact handler.
   async function handle(req,res,port) {
@@ -469,7 +552,8 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       const extensionOrigin = origin && /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
       const localOrigin = !origin || origin === baseUrl;
       check(extensionOrigin || localOrigin,403,'Access from another website is not allowed.');
-      check(req.headers['sec-fetch-site'] !== 'cross-site' || extensionOrigin,403,'Cross-site access is not allowed.');
+      const oauthCallback=url.pathname==='/api/auth/google/callback';
+      check(req.headers['sec-fetch-site'] !== 'cross-site' || extensionOrigin || oauthCallback,403,'Cross-site access is not allowed.');
       if (extensionOrigin) {
         res.setHeader('Access-Control-Allow-Origin',origin);
         res.setHeader('Vary','Origin');
@@ -479,57 +563,212 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       }
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
       const bearer = (req.headers.authorization || '').replace(/^Bearer /,'');
-      const authorizedRunner = tokenMatches(bearer,store.data.bridgeToken);
+      const method = req.method, path = decodeURIComponent(url.pathname);
+      const prisma=isPostgresConfigured()?await getPrisma():null;
+      const authenticatedUser=prisma?await currentUser(prisma,req):null;
+      const extensionAccount=prisma?await extensionUser(prisma,bearer):null;
+      const requestUser=authenticatedUser||extensionAccount;
+      const platformAccounts=prisma?new PlatformAccountService(prisma):null;
+      const planPlatformAccount=async(recipe,accountId,requestedFlow)=>{
+        check(platformAccounts&&requestUser,401,'Sign in to use a platform account.');
+        const account=accountId?await platformAccounts.resolve(requestUser.id,accountId,platformKeyForRecipe(recipe)):null;
+        check(account,422,`Choose a configured ${recipe.name} account before starting this platform.`);
+        const auth=createPlatformAuthAdapter(recipe),flow=requestedFlow||(account.authMode==='session'?'session':'login');
+        check(['session','login','signup'].includes(flow),422,'Choose a platform session, login, or signup flow.');
+        try{return flow==='session'?await auth.useSession(account):flow==='signup'?await auth.signup(account):await auth.login(account);}
+        catch(error){throw httpError(error.status||422,error.message||'The selected platform account cannot use this authentication flow.');}
+      };
+      const authorizedRunner = prisma?!!extensionAccount:tokenMatches(bearer,store.data.bridgeToken);
       const authorizedOperator=tokenMatches(req.headers['x-launchhub-operator'],operatorToken);
       const requireOperator=()=>check(authorizedOperator,403,'Recording management is available from the operator command line.');
       const runResponse=run=>authorizedOperator||authorizedRunner?copy(run):clientRun(run);
+      const assertRunAccess=run=>{if(run.ownerUserId&&!authorizedOperator)check(requestUser?.id===run.ownerUserId,404,'Run not found.');};
+      const publicAuthRoutes=new Set(['/api/auth/signup','/api/auth/login','/api/auth/google/start','/api/auth/google/callback','/api/auth/me']);
+      if(prisma&&path.startsWith('/api/')&&path!=='/api/health'&&!publicAuthRoutes.has(path)&&path!=='/api/auth/extension')check(authenticatedUser||extensionAccount||authorizedOperator,401,'Sign in to LaunchHub to continue.');
+      if(path==='/api/auth/extension'&&method==='POST')check(authenticatedUser,401,'Sign in to LaunchHub to connect the browser extension.');
       if (extensionOrigin) check(authorizedRunner,401,'Open the dashboard to connect this extension.');
-      const method = req.method, path = decodeURIComponent(url.pathname);
       if (!['GET','HEAD'].includes(method)) check(req.headers['x-launchhub'] === '1',403,'Missing LaunchHub request header.');
       await store.settled();
 
       if (method === 'GET' && path === '/api/health') return json(res,{ok:true,version:VERSION});
+      if(path==='/api/auth/signup'&&method==='POST'){
+        check(prisma,503,'Account signup requires RWLA PostgreSQL.');
+        const body=await bodyJson(req),credentialsInput=validateCredentials(body.email,body.password);
+        const user=await prisma.user.create({data:{email:credentialsInput.email,passwordHash:await hashPassword(credentialsInput.password)},select:{id:true,email:true}});
+        const session=await createAppSession(prisma,user.id);setCookie(res,req,SESSION_COOKIE,session.token);return json(res,{user},201);
+      }
+      if(path==='/api/auth/login'&&method==='POST'){
+        check(prisma,503,'Account login requires RWLA PostgreSQL.');
+        const body=await bodyJson(req);check(typeof body.email==='string'&&typeof body.password==='string',422,'Enter your email and password.');
+        const user=await prisma.user.findUnique({where:{email:body.email.trim().toLowerCase()}});
+        check(user?.passwordHash&&await verifyPassword(body.password,user.passwordHash),401,'Email or password is incorrect.');
+        const session=await createAppSession(prisma,user.id);setCookie(res,req,SESSION_COOKIE,session.token);return json(res,{user:{id:user.id,email:user.email}});
+      }
+      if(path==='/api/auth/google/start'&&method==='GET')return startGoogleAuth(req,res,url.searchParams.get('mode'));
+      if(path==='/api/auth/google/callback'&&method==='GET'){
+        check(prisma,503,'Google login requires RWLA PostgreSQL.');
+        try{return await finishGoogleAuth(req,res,prisma);}catch(error){const target=new URL(error.status===404?'/login':'/signup',baseUrl);target.searchParams.set('error',error.message||'Google sign-in failed.');res.writeHead(303,{Location:target.pathname+target.search,'Cache-Control':'no-store'});res.end();return;}
+      }
+      if(path==='/api/auth/me'&&method==='GET')return json(res,{user:authenticatedUser});
+      if(path==='/api/auth/extension'&&method==='POST')return json(res,await createExtensionToken(prisma,authenticatedUser.id),201);
+      if(path==='/api/platform-accounts'&&method==='GET'){
+        check(prisma&&authenticatedUser,401,'Sign in to manage platform accounts.');
+        const items=await platformAccounts.list(authenticatedUser.id);
+        const platforms=activePlatformCatalog(store.data);
+        return json(res,{items,googleAccounts:items.filter(item=>item.platformId==='google'),platforms});
+      }
+      const platformAccountMatch=path.match(/^\/api\/platform-accounts\/([a-zA-Z0-9_-]+)$/);
+      if(platformAccountMatch&&method==='PUT'){
+        check(prisma&&authenticatedUser,401,'Sign in to manage platform accounts.');
+        const existing=await platformAccounts.get(authenticatedUser.id,platformAccountMatch[1]);check(existing,404,'Platform account not found.');
+        const body=await bodyJson(req);
+        if(existing.platformId==='google'){
+          check(body.authMode===undefined||body.authMode==='google',422,'Saved Google email preferences use Google sign-in.');
+          return json(res,await platformAccounts.save(authenticatedUser.id,'google',{...body,authMode:'google'},existing.id));
+        }
+        const recipe=Object.values(store.data.recipes).find(item=>!item.archived&&!isLaunchLlamaCatalogEntry(item)&&!isSyntheticPlatformRecipe(item)&&platformKeyForRecipe(item)===existing.platformId);check(recipe,404,'Platform not found.');
+        const mode=body.authMode||existing.authMode,config=platformAuthConfiguration(recipe);
+        check(mode==='session'||config.supportedMethods.includes(mode),422,`${recipe.name} does not support ${mode==='google'?'Google':'email/password'} authentication in its saved recording.`);
+        return json(res,await platformAccounts.save(authenticatedUser.id,existing.platformId,body,existing.id));
+      }
+      if(platformAccountMatch&&method==='DELETE'){
+        check(prisma&&authenticatedUser,401,'Sign in to manage platform accounts.');
+        return json(res,await platformAccounts.remove(authenticatedUser.id,platformAccountMatch[1]));
+      }
+      if(path==='/api/platform-accounts'&&method==='POST'){
+        check(prisma&&authenticatedUser,401,'Sign in to manage platform accounts.');
+        const body=await bodyJson(req);
+        if(body.platformId==='google'){
+          check(body.authMode==='google',422,'Saved Google email preferences use Google sign-in.');
+          return json(res,await platformAccounts.save(authenticatedUser.id,'google',body),201);
+        }
+        const recipe=Object.values(store.data.recipes).find(item=>!item.archived&&!isLaunchLlamaCatalogEntry(item)&&!isSyntheticPlatformRecipe(item)&&platformKeyForRecipe(item)===body.platformId);check(recipe,404,'Platform not found.');
+        const config=platformAuthConfiguration(recipe);check(body.authMode==='session'||config.supportedMethods.includes(body.authMode),422,`${recipe.name} does not support this authentication method in its saved recording.`);
+        return json(res,await platformAccounts.save(authenticatedUser.id,platformKeyForRecipe(recipe),body),201);
+      }
       if (method === 'GET' && path === '/api/state') return json(res,{
-        version:VERSION,baseUrl,bridgeToken:store.data.bridgeToken,
-        recipes:Object.values(store.data.recipes).filter(r=>!r.archived).map(recipeSummary),
-        runs:Object.values(store.data.runs).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,100).map(runSummary),
+        version:VERSION,baseUrl,...(isPostgresConfigured()?{}:{bridgeToken:store.data.bridgeToken}),user:authenticatedUser||extensionAccount,
+        recipes:Object.values(store.data.recipes).filter(r=>!r.archived&&!isLaunchLlamaCatalogEntry(r)&&!isSyntheticPlatformRecipe(r)).map(recipeSummary),
+        runs:Object.values(store.data.runs).filter(run=>!run.ownerUserId||!requestUser||run.ownerUserId===requestUser.id).sort(newestRunFirst).slice(0,100).map(runSummary),
         runner:{...runner,connected:!!runner.lastSeen && Date.now()-Date.parse(runner.lastSeen)<45_000},
       });
-      // Workspace records have their own indexed, versioned SQLite database. The
-      // original recording snapshots and browser protocol stay in the recorder store.
+      if(path==='/api/extension/status'&&method==='GET'){
+        check(prisma&&extensionAccount,401,'Connect the extension to an authenticated LaunchHub account.');
+        const db=await getWorkspace(),queue=await db.queueState(extensionAccount.id);
+        const jobs=await db.listJobs(new URL('http://localhost/api/workspace/jobs?limit=100'),store.data.runs,extensionAccount.id);
+        const activeJob=jobs.items.find(job=>['active','dispatching'].includes(job.status))||jobs.items.find(job=>job.status==='attention'&&job.runId&&['paused','failed'].includes(job.runStatus||''));
+        const run=activeJob?.runId&&store.data.runs[activeJob.runId];
+        return json(res,{user:{email:extensionAccount.email},queue,activeRun:run?runSummary(run):null,attention:jobs.items.filter(job=>job.status==='attention').slice(0,5).map(job=>({recipeName:job.recipeName,error:job.error}))});
+      }
+      if(path==='/api/requirements/analyze'&&method==='POST'){
+        const body=await bodyJson(req);
+        const selectedIds=Array.isArray(body.platformIds)?body.platformIds:[];
+        const recipes=selectedIds.map(id=>store.data.recipes[id]).filter(Boolean);
+        return json(res,analyzePlatformRequirements({
+          product:body.product||{},
+          recipes,
+          accountIds:body.accountIds||{},
+          requireAccounts:Boolean(body.requireAccounts),
+          loginMechanism:body.loginMechanism||'',
+        }));
+      }
+      if(path==='/api/use-cases'&&method==='GET'){
+        const svc=new UseCaseService({prisma,store});
+        return json(res,{items:await svc.list()});
+      }
+      if(path==='/api/use-cases'&&method==='POST'){
+        const svc=new UseCaseService({prisma,store});
+        return json(res,await svc.save(await bodyJson(req)),201);
+      }
+      const useCaseMatch=path.match(/^\/api\/use-cases\/([a-zA-Z0-9_-]+)$/);
+      if(useCaseMatch&&method==='GET'){
+        const svc=new UseCaseService({prisma,store});
+        const item=await svc.get(useCaseMatch[1]);
+        check(item,404,'Use case not found.');
+        return json(res,item);
+      }
+      if(useCaseMatch&&method==='PUT'){
+        const svc=new UseCaseService({prisma,store});
+        return json(res,await svc.save(await bodyJson(req),useCaseMatch[1]));
+      }
+      if(useCaseMatch&&method==='DELETE'){
+        const svc=new UseCaseService({prisma,store});
+        return json(res,await svc.remove(useCaseMatch[1]));
+      }
+      // The recorder's versioned snapshots retain their exact v1 JSON structure.
+      // Workspace records use RWLA PostgreSQL when configured, SQLite for local tests.
       if(path.startsWith('/api/workspace/')) {
         check(!extensionOrigin,403,'Workspace management belongs to the local dashboard.');
-        const db=getWorkspace();
+        const db=await getWorkspace();
+        if(path==='/api/workspace/queue/state'&&method==='GET')return json(res,await db.queueState(requestUser?.id));
+        if(path==='/api/workspace/queue/control'&&method==='POST'){
+          const body=await bodyJson(req);check(['start','resume','pause'].includes(body.action),400,'Queue action must be start, pause or resume.');
+          return json(res,await db.setQueueState(requestUser?.id,body.action==='pause'?'paused':'running'));
+        }
         if(path==='/api/workspace/product-fields'&&method==='GET')return json(res,{fields:productFieldCatalog(store.data.recipes)});
-        if(path==='/api/workspace/products'&&method==='GET')return json(res,db.listProducts(url));
-        if(path==='/api/workspace/products'&&method==='POST')return json(res,db.saveProduct(await bodyJson(req)),201);
+        if(path==='/api/workspace/products'&&method==='GET')return json(res,await db.listProducts(url));
+        if(path==='/api/workspace/products'&&method==='POST')return json(res,await db.saveProduct(await bodyJson(req)),201);
         const productMatch=path.match(/^\/api\/workspace\/products\/([a-zA-Z0-9_-]+)$/);
-        if(productMatch&&method==='GET')return json(res,db.getProduct(productMatch[1]));
-        if(productMatch&&method==='PUT'){db.getProduct(productMatch[1]);return json(res,db.saveProduct(await bodyJson(req),productMatch[1]));}
+        if(productMatch&&method==='GET')return json(res,await db.getProduct(productMatch[1]));
+        if(productMatch&&method==='PUT'){await db.getProduct(productMatch[1]);return json(res,await db.saveProduct(await bodyJson(req),productMatch[1]));}
+        if(productMatch&&method==='DELETE')return json(res,await db.deleteProduct(productMatch[1]));
         if(path==='/api/workspace/map'&&method==='POST'){
-          const body=await bodyJson(req),recipe=getRecipe(store.data,body.recipeId),product=db.getProduct(body.productId);
+          const body=await bodyJson(req),recipe=getRecipe(store.data,body.recipeId),product=await db.getProduct(body.productId);
           return json(res,{values:normalizeValues(store.data,recipe,mapProduct(recipe,product),false)});
         }
-        if(path==='/api/workspace/campaigns'&&method==='GET')return json(res,db.listCampaigns(url));
-        if(path==='/api/workspace/campaigns'&&method==='POST'){const body=await bodyJson(req);return json(res,db.createCampaign(body.name),201);}
-        if(path==='/api/workspace/jobs'&&method==='GET')return json(res,db.listJobs(url,store.data.runs));
+        if(path==='/api/workspace/campaigns'&&method==='GET')return json(res,await db.listCampaigns(url));
+        if(path==='/api/workspace/campaigns'&&method==='POST'){const body=await bodyJson(req);return json(res,await db.createCampaign(body.name),201);}
+        if(path==='/api/workspace/jobs'&&method==='GET')return json(res,await db.listJobs(url,store.data.runs,requestUser?.id));
         if(path==='/api/workspace/jobs'&&method==='POST'){
           const body=await bodyJson(req);check(body.password===undefined&&body.credentials===undefined,400,'Passwords must never be queued.');
-          const recipe=getRecipe(store.data,body.recipeId), product=body.productId?db.getProduct(body.productId):null;
+          const recipe=getRecipe(store.data,body.recipeId), product=body.productId?await db.getProduct(body.productId):null;
           const values=normalizeValues(store.data,recipe,mapProduct(recipe,product,body.values||{}));
-          const signin=recipe.signinRequired===false?{alreadyLoggedIn:true,method:'existing',email:''}:normalizeSignin(body.signin);
-          return json(res,db.enqueue({recipe,productId:body.productId,campaignId:body.campaignId,values,signin}),201);
+          let signin,platformAccountId=null,platformAuth=null,userId=null;
+          if(platformAccounts){const plan=await planPlatformAccount(recipe,body.platformAccountId,body.flow);signin=plan.signin;platformAccountId=body.platformAccountId;platformAuth=plan.configuration;userId=requestUser.id;}
+          else {
+            signin=recipe.signinRequired===false?{alreadyLoggedIn:true,method:'existing',email:''}:normalizeSignin(body.signin);
+            if(!signin.alreadyLoggedIn&&signin.method!=='existing')check(platformAuthConfiguration(recipe).supportedMethods.includes(signin.method),422,`This platform does not support ${signin.method} sign-in.`);
+          }
+          return json(res,await db.enqueue({recipe,productId:body.productId,campaignId:body.campaignId,values,signin,userId,platformAccountId,platformAuth}),201);
         }
-        const jobMatch=path.match(/^\/api\/workspace\/jobs\/([a-zA-Z0-9_-]+)\/(start|cancel)$/);
+        if(path==='/api/workspace/workflows'&&method==='POST'){
+          const body=await bodyJson(req);check(body.password===undefined&&body.credentials===undefined,400,'Passwords must never be stored in platform workflows.');
+          const service=workflowService(db,requestUser?.id,platformAccounts);
+          const workflow=await service.execute({productId:body.productId,platformIds:body.platformIds,allPlatforms:body.allPlatforms===true,googleAccountId:body.googleAccountId,accountIds:body.accountIds,userId:requestUser?.id});
+          return json(res,workflow,201);
+        }
+        if(path==='/api/workspace/workflows/validate'&&method==='POST'){
+          const body=await bodyJson(req),service=workflowService(db,requestUser?.id,platformAccounts);
+          return json(res,await service.validate({productId:body.productId,platformIds:body.platformIds,allPlatforms:body.allPlatforms===true,googleAccountId:body.googleAccountId,accountIds:body.accountIds,userId:requestUser?.id}));
+        }
+        const workflowControlMatch=path.match(/^\/api\/workspace\/workflows\/([a-zA-Z0-9_-]+)\/control$/);
+        if(workflowControlMatch&&method==='POST'){
+          const body=await bodyJson(req);
+          check(['pause','resume','skip','complete','cancel','retry_failed'].includes(body.action),400,'Unsupported campaign control action.');
+          return json(res,await controlWorkflow({
+            database:db,store,batchId:workflowControlMatch[1],action:body.action,userId:requestUser?.id,
+            retryEntryFn:(bId,pId)=>retryWorkflowEntry(db,bId,pId,body,requestUser?.id,platformAccounts),
+          }));
+        }
+        const workflowRetryMatch=path.match(/^\/api\/workspace\/workflows\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\/retry$/);
+        if(workflowRetryMatch&&method==='POST'){
+          const body=await bodyJson(req);check(body.password===undefined&&body.credentials===undefined,400,'Passwords must never be stored in platform workflows.');
+          const [batchId,platformId]=workflowRetryMatch.slice(1);
+          return json(res,await retryWorkflowEntry(db,batchId,platformId,body,requestUser?.id,platformAccounts),201);
+        }
+        const workflowMatch=path.match(/^\/api\/workspace\/workflows\/([a-zA-Z0-9_-]+)$/);
+        if(workflowMatch&&method==='GET')return json(res,await db.getWorkflow(workflowMatch[1],store.data.runs,platformAccounts?requestUser?.id:undefined));
+        if(path==='/api/workspace/workflows'&&method==='GET')return json(res,await db.listWorkflows(url,store.data.runs,platformAccounts?requestUser?.id:undefined));
+        const jobMatch=path.match(/^\/api\/workspace\/jobs\/([a-zA-Z0-9_-]+)\/(cancel|retry|skip)$/);
         if(jobMatch&&method==='POST'){
-          if(jobMatch[2]==='cancel')return json(res,db.cancel(jobMatch[1]));
-          const claim=db.claim(jobMatch[1]==='next'?null:jobMatch[1],store.data.runs,store.data.recipes);
-          try{const run=await createRun({recipeId:claim.recipe_id,values:claim.values,signin:claim.signin,expectedRevision:claim.recipe_revision},claim.id);db.link(claim.id,run);return json(res,{run:runResponse(run)},201);}
-          catch(error){db.attention(claim.id,'Run creation interrupted or rejected. Review history before attempting again.');throw error;}
+          if(jobMatch[2]==='cancel')return json(res,await db.cancel(jobMatch[1],requestUser?.id));
+          if(jobMatch[2]==='retry')return json(res,await db.retry(jobMatch[1],store.data.runs,requestUser?.id));
+          if(jobMatch[2]==='skip')return json(res,await db.skip(jobMatch[1],requestUser?.id));
         }
+        if(path==='/api/workspace/workflows'&&method==='GET')return json(res,await db.listWorkflows(url,store.data.runs,platformAccounts?requestUser?.id:undefined));
         throw httpError(404,'Workspace route not found.');
       }
-      if(method==='GET'&&path==='/api/runs'){const q=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,parseInt(url.searchParams.get('page')||'1')||1),limit=Math.min(100,Math.max(1,parseInt(url.searchParams.get('limit')||'25')||25));const all=Object.values(store.data.runs).filter(r=>`${r.recipeName} ${r.status}`.toLowerCase().includes(q)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));return json(res,{items:all.slice((page-1)*limit,page*limit).map(runSummary),total:all.length,page,limit});}
+      if(method==='GET'&&path==='/api/runs'){const q=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,parseInt(url.searchParams.get('page')||'1')||1),limit=Math.min(100,Math.max(1,parseInt(url.searchParams.get('limit')||'25')||25));const all=Object.values(store.data.runs).filter(r=>(!r.ownerUserId||!requestUser||r.ownerUserId===requestUser.id)&&`${r.recipeName} ${r.status}`.toLowerCase().includes(q)).sort(newestRunFirst);return json(res,{items:all.slice((page-1)*limit,page*limit).map(runSummary),total:all.length,page,limit});}
       if (method === 'POST' && path === '/api/import/preview') {
         requireOperator();
         const body = await bodyJson(req); return json(res,compile(body.source,body.name));
@@ -542,7 +781,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
         return json(res,{recipes},201);
       }
       const versionsMatch=path.match(/^\/api\/recordings\/([a-zA-Z0-9_-]+)\/versions$/);
-      if(versionsMatch&&method==='GET'){requireOperator();const r=getRecipe(store.data,versionsMatch[1],true);const versions=Object.values(store.data.recipeVersions||{}).filter(v=>v.id===r.id).sort((a,b)=>b.revision-a.revision);return json(res,{current:r.revision,versions});}
+      if(versionsMatch&&method==='GET'){requireOperator();const r=getRecipe(store.data,versionsMatch[1],true);const versions=Object.values(store.data.recipeVersions||{}).filter(v=>v.id===r.id).sort((a,b)=>b.revision-a.revision).map(v=>({...copy(v),source:store.data.sources[v.sourceId]?.source,sourceHash:store.data.sources[v.sourceId]?.hash||v.sourceHash}));return json(res,{current:r.revision,versions});}
       const recipeMatch = path.match(/^\/api\/recordings\/([a-zA-Z0-9_-]+)$/);
       if (recipeMatch && method === 'GET') {const recipe=getRecipe(store.data,recipeMatch[1]);return json(res,authorizedOperator?fullRecipe(store.data,recipe):clientRecipe(recipe));}
       if (recipeMatch && method === 'DELETE') {
@@ -556,8 +795,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
         const recipe = await store.mutate(data=>{
           const r=getRecipe(data,recipeMatch[1]);
           data.recipeVersions ||= {};
-          const {savedValues,signinPreferences,valuesSavedAt,...definition}=r;
-          data.recipeVersions[`${r.id}:${r.revision}`] ||= copy(definition);
+          data.recipeVersions[`${r.id}:${r.revision}`] ||= copy(r);
           if(body.layout!==undefined){check(['single','grid'].includes(body.layout),400,'Choose single or grid layout.');r.layout=body.layout;}
           if(body.signinRequired!==undefined){check(typeof body.signinRequired==='boolean',400,'signinRequired must be boolean.');r.signinRequired=body.signinRequired;}
           if (body.name !== undefined) { check(typeof body.name==='string' && body.name.trim(),400,'Name is required.'); r.name=body.name.trim().slice(0,160); }
@@ -635,27 +873,45 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       if (method==='POST' && path==='/api/runs') {
         const body=await bodyJson(req);
         check(body.password===undefined&&body.credentials===undefined,400,'Use the temporary credentials endpoint for a website password.');
-        const run=await createRun(body); return json(res,{run:runResponse(run)},201);
+        let metadata={userId:requestUser?.id};
+        if(platformAccounts){
+          const recipe=getRecipe(store.data,body.recipeId),plan=await planPlatformAccount(recipe,body.platformAccountId,body.flow);
+          body.signin=plan.signin;metadata={...metadata,platformAccountId:body.platformAccountId,platformAuth:plan.configuration};
+        }
+        const run=await createRun(body,null,metadata); return json(res,{run:runResponse(run)},201);
       }
       const runMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)$/);
-      if (runMatch && method==='GET') return json(res,runResponse(getRun(store.data,runMatch[1])));
-      const credentialMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/credentials$/);
-      if(credentialMatch&&['POST','GET'].includes(method)) {
-        const run=getRun(store.data,credentialMatch[1]);
+      if (runMatch && method==='GET') {const run=getRun(store.data,runMatch[1]);assertRunAccess(run);return json(res,runResponse(run));}
+      const credentialConsumeMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/credentials\/consume$/);
+      if(credentialConsumeMatch&&method==='POST'){
+        const run=getRun(store.data,credentialConsumeMatch[1]);assertRunAccess(run);
+        check(authorizedRunner,401,'Only the connected extension can consume a platform credential.');
         check(!terminal.has(run.status)&&!run.requiresRestart,409,'This run cannot receive sign-in credentials.');
         check(run.signin?.method==='email-password'&&!run.signin.alreadyLoggedIn,400,'This run does not need an email/password sign-in.');
-        if(method==='POST') {
-          const body=await bodyJson(req,10_000);
-          return json(res,credentials.put(run.id,body.password));
+        const body=await bodyJson(req,12_000);let secret;
+        if(run.platformAccountId){
+          check(platformAccounts&&extensionAccount?.id===run.ownerUserId,401,'The connected extension does not own this platform account.');
+          const recipe=store.data.recipes[run.recipeId];check(recipe,404,'Run not found.');
+          secret=await platformAccounts.consumeSecret(extensionAccount.id,run.platformAccountId,platformKeyForRecipe(recipe));
+        }else{
+          secret=credentials.take(run.id);check(secret,404,'The temporary password is unavailable. Start a new run and enter it again.');
         }
-        check(authorizedRunner,401,'Only the connected extension can consume temporary sign-in credentials.');
-        const secret=credentials.take(run.id);
-        check(secret,404,'The temporary password is unavailable. Enter it again from the platform form and start a new run.');
-        return json(res,secret);
+        return json(res,encryptCredentialForExtension(secret,body.publicKey));
+      }
+      const credentialMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/credentials$/);
+      if(credentialMatch&&method==='POST') {
+        const run=getRun(store.data,credentialMatch[1]);
+        assertRunAccess(run);
+        check(!terminal.has(run.status)&&!run.requiresRestart,409,'This run cannot receive sign-in credentials.');
+        check(run.signin?.method==='email-password'&&!run.signin.alreadyLoggedIn,400,'This run does not need an email/password sign-in.');
+        check(!run.platformAccountId,403,'Update this password only in the encrypted platform account settings.');
+        const body=await bodyJson(req,10_000);
+        return json(res,credentials.put(run.id,body.password));
       }
       const eventMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/events$/);
       if (eventMatch && method==='POST') {
         check(authorizedRunner,401,'Only the connected runner can report execution.');
+        assertRunAccess(getRun(store.data,eventMatch[1]));
         const body=await bodyJson(req,2_100_000);
         check(typeof body.eventId==='string' && body.eventId.length<=160 && eventKinds.has(body.kind),400,'Valid eventId and kind required.');
         const run=await store.mutate(data=>{
@@ -690,11 +946,12 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           if (Number.isInteger(body.tabId)) run.tabId=body.tabId;
           run.events.push({eventId:body.eventId,index,kind:body.kind,message:safeText(body.message),url:safeText(body.url,2000),details:cleanDetails(body.details),at:now()});
           run.updatedAt=now();return run;
-        });if(terminal.has(run.status))credentials.clear(run.id);return json(res,runResponse(run));
+        });if(run.queueJobId)await (await getWorkspace()).heartbeat(run.id,extensionAccount?.id||run.ownerUserId,run.cursor,{resume:run.status==='running'});if(terminal.has(run.status))credentials.clear(run.id);if(body.kind==='step_completed'&&body.details?.op==='auth'&&run.platformAccountId&&extensionAccount?.id===run.ownerUserId)await platformAccounts?.setStatus(extensionAccount.id,run.platformAccountId,'verified').catch(()=>{});return json(res,runResponse(run));
       }
       const controlMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/control$/);
       if (controlMatch && method==='POST') {
         const body=await bodyJson(req);check(['pause','cancel','resume'].includes(body.action),400,'Unknown control action.');
+        assertRunAccess(getRun(store.data,controlMatch[1]));
         const run=await store.mutate(data=>{
           const r=getRun(data,controlMatch[1]);
           if (body.action==='cancel') {if (terminal.has(r.status)) return r;r.status='cancelled';r.control='cancel';appendInfo(r,'Cancelled by user.');return r;}
@@ -736,7 +993,29 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       }
       if(path==='/api/runner/heartbeat' && method==='POST') {
         check(authorizedRunner,401,'Open the dashboard to connect this extension.');
-        const body=await bodyJson(req);runner.lastSeen=now();runner.extensionId=safeText(body.extensionId,64);runner.activeRunId=safeText(body.activeRunId,100)||null;runner.version=safeText(body.version,30);return json(res,{ok:true});
+        const body=await bodyJson(req);runner.lastSeen=now();runner.extensionId=safeText(body.extensionId,64);runner.activeRunId=safeText(body.activeRunId,100)||null;runner.version=safeText(body.version,30);
+        const activeRun=runner.activeRunId&&store.data.runs[runner.activeRunId];
+        let dispatchedRun=null;
+        if(extensionAccount||(authorizedRunner&&!prisma)){
+          const runnerUserId=extensionAccount?.id;
+          const db=await getWorkspace();
+          if(activeRun?.queueJobId&&(!runnerUserId||runnerUserId===activeRun.ownerUserId))await db.heartbeat(activeRun.id,runnerUserId,activeRun.cursor,{resume:activeRun.status==='running'});
+          await db.reconcile(store.data.runs);
+          if(!runner.activeRunId){
+            const activeJob=(await db.listJobs(new URL('http://localhost/api/workspace/jobs?limit=100'),store.data.runs,runnerUserId)).items.find(job=>job.status==='active');
+            const interrupted=activeJob?.runId&&store.data.runs[activeJob.runId];
+            if(['running','ready'].includes(interrupted?.status)){
+              await store.mutate(data=>{const run=data.runs[interrupted.id];run.status='paused';run.control='pause';run.pauseReason='restart';run.lastError='Chrome reconnected without its active run checkpoint. Inspect the website and current step before resuming.';appendInfo(run,run.lastError);});
+              await db.reconcile(store.data.runs);await db.setQueueState(runnerUserId,'paused');
+            }
+            const queue=await db.queueState(runnerUserId);
+            if(queue.status==='running'){
+              try{dispatchedRun=await startWorkspaceJob(db,null,runnerUserId);}
+              catch(error){if(error.status!==409)throw error;}
+            }
+          }
+        }
+        return json(res,{ok:true,run:dispatchedRun?runSummary(dispatchedRun):null});
       }
       if(path.startsWith('/api/')) throw httpError(404,'API route not found.');
       check(['GET','HEAD'].includes(method),405,'Method not allowed.');
@@ -748,11 +1027,11 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
     } catch (error) {
       if (!res.headersSent) json(res,{error:error.status?error.message:'Server error. Check the terminal for details.',details:error.details},error.status||500);
       else res.destroy();
-      if (!error.status) console.error('[LaunchHub]',error.code || error.name,error.message);
+      if (!error.status) console.error('[LaunchHub]',error.name||'Error',error.code||'');
     }
   }
   const server = http.createServer((req,res)=>handle(req,res,server.address()?.port));
   server.requestTimeout=30_000;
-  server.on('close',()=>{credentials.close();workspace?.close();});
+  server.on('close',()=>{credentials.close();Promise.resolve(workspace).then(db=>db?.close?.()).catch(()=>{});});
   return {server,handle,store,runner,operatorToken};
 }

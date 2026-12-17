@@ -1,0 +1,13 @@
+'use client';
+import {useEffect,useState} from 'react';
+import Link from 'next/link';
+import {useRouter} from 'next/navigation';
+import {api} from '../../lib/client-api.js';
+import {Heading,Notice,Panel} from '../shared/ui/Primitives';
+
+export default function AuthForm({mode}:{mode:'login'|'signup'}){
+  const router=useRouter(),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has('error'))setError(params.get('error')||'Google sign-in failed.');},[]);
+  async function submit(event:React.FormEvent){event.preventDefault();if(busy)return;setBusy(true);setError('');try{await api('/api/auth/'+mode,'POST',{email,password});setPassword('');router.replace('/platforms');}catch(err){setError((err as Error).message)}finally{setBusy(false)}}
+  return <div className="mx-auto max-w-md pt-10"><Link href="/platforms" className="text-sm font-semibold text-indigo-700">LaunchHub</Link><div className="mt-5"><Heading title={mode==='login'?'Login':'Sign up'} description="Use your LaunchHub account to access your saved products, recordings, and browser extension."/></div><Panel title={mode==='login'?'Welcome back':'Create your account'}><form onSubmit={submit} className="space-y-4"><label className="block space-y-2"><span className="field-label">Email</span><input className="control" type="email" autoComplete="email" required maxLength={320} value={email} onChange={e=>setEmail(e.target.value)}/></label><label className="block space-y-2"><span className="field-label">Password</span><input className="control" type="password" autoComplete={mode==='login'?'current-password':'new-password'} required minLength={mode==='signup'?12:1} maxLength={1024} value={password} onChange={e=>setPassword(e.target.value)}/>{mode==='signup'&&<span className="help">Use at least 12 characters.</span>}</label>{error&&<Notice error>{error}</Notice>}<button className="btn btn-primary w-full" disabled={busy}>{busy?'Please wait…':mode==='login'?'Login':'Create account'}</button></form><div className="my-4 flex items-center gap-3 text-xs text-slate-400"><span className="h-px flex-1 bg-slate-200"/>or<span className="h-px flex-1 bg-slate-200"/></div><a className="btn w-full text-center" href={'/api/auth/google/start?mode='+mode}>Continue with Google</a><p className="help mt-4 text-center">{mode==='login'?<>New to LaunchHub? <Link className="text-indigo-700 underline" href="/signup">Sign up</Link></>:<>Already have an account? <Link className="text-indigo-700 underline" href="/login">Login</Link></>}</p></Panel></div>
+}

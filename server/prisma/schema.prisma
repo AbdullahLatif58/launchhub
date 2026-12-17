@@ -1,0 +1,336 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id               String             @id @default(uuid())
+  username         String             @default("")
+  email            String             @unique
+  passwordHash     String?            @map("password_hash")
+  googleSubject    String?            @unique @map("google_subject")
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  sessions         AppSession[]
+  extensionTokens  ExtensionSession[]
+  platformAccounts PlatformAccount[]
+  products         Product[]
+  campaigns        Campaign[]
+  useCases         UseCase[]
+  workflows        WorkflowBatch[]
+  jobs             WorkspaceJob[]
+  queueControl     QueueControl?
+
+  @@map("users")
+}
+
+model QueueControl {
+  userId    String   @id @map("user_id")
+  status    String   @default("paused")
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("queue_controls")
+}
+
+model PlatformAccount {
+  id              String         @id
+  userId          String         @map("user_id")
+  platformId      String         @map("platform_id")
+  label           String
+  email           String?
+  normalizedEmail String?        @map("normalized_email")
+  authMode        String         @map("auth_mode")
+  encryptedSecret String?        @map("encrypted_secret")
+  status          String         @default("configured")
+  isDefault       Boolean        @default(false) @map("is_default")
+  lastVerifiedAt  DateTime?      @map("last_verified_at") @db.Timestamptz(3)
+  createdAt       DateTime       @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @map("updated_at") @db.Timestamptz(3)
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs            WorkspaceJob[]
+
+  @@unique([userId, platformId, normalizedEmail])
+  @@index([userId, platformId, updatedAt(sort: Desc)])
+  @@map("platform_accounts")
+}
+
+model AppSession {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("app_sessions")
+}
+
+model ExtensionSession {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastSeen  DateTime? @map("last_seen") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("extension_sessions")
+}
+
+// Compatibility envelope: recordings, scenarios and run snapshots keep their
+// exact v1 JSON shape while the platform product system uses relational rows.
+model RecorderSnapshot {
+  id        String   @id
+  payload   Json     @db.JsonB
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("recorder_snapshots")
+}
+
+model Product {
+  id                String          @id
+  userId            String?         @map("user_id")
+  name              String
+  normalizedName    String          @default("") @map("normalized_name")
+  website           String          @default("")
+  normalizedWebsite String          @default("") @map("normalized_website")
+  details           Json            @db.JsonB
+  createdAt         DateTime        @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @map("updated_at") @db.Timestamptz(3)
+  user              User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs              WorkspaceJob[]
+  workflows         WorkflowBatch[]
+
+  @@index([userId, updatedAt(sort: Desc), id])
+  @@index([name, id])
+  @@index([updatedAt(sort: Desc), id])
+  @@map("products")
+}
+
+model ImportedDraft {
+  recipeId  String @id @map("recipe_id")
+  productId String @map("product_id")
+
+  @@map("imported_drafts")
+}
+
+model Campaign {
+  id        String         @id
+  userId    String?        @map("user_id")
+  name      String
+  createdAt DateTime       @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @map("updated_at") @db.Timestamptz(3)
+  user      User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs      WorkspaceJob[]
+
+  @@index([userId, updatedAt(sort: Desc), id])
+  @@index([updatedAt(sort: Desc), id])
+  @@map("campaigns")
+}
+
+model WorkspaceJob {
+  id               String    @id
+  userId           String?   @map("user_id")
+  platformAccountId String?  @map("platform_account_id")
+  campaignId       String?   @map("campaign_id")
+  productId        String?   @map("product_id")
+  recipeId         String    @map("recipe_id")
+  recipeRevision   Int       @map("recipe_revision")
+  recipeName       String    @map("recipe_name")
+  payload          Json      @db.JsonB
+  status           String
+  runId            String?   @unique @map("run_id")
+  attemptCount     Int       @default(0) @map("attempt_count")
+  currentStep      Int       @default(0) @map("current_step")
+  executionOwner   String?   @map("execution_owner")
+  heartbeatAt      DateTime? @map("heartbeat_at") @db.Timestamptz(3)
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(3)
+  finishedAt       DateTime? @map("finished_at") @db.Timestamptz(3)
+  createdAt        DateTime  @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @map("updated_at") @db.Timestamptz(3)
+  error            String?
+  product          Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  campaign         Campaign? @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  user             User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  platformAccount  PlatformAccount? @relation(fields: [platformAccountId], references: [id], onDelete: SetNull)
+  workflowExecution WorkflowExecution?
+
+  @@unique([campaignId, productId, recipeId])
+  @@index([status, createdAt, id])
+  @@index([campaignId, createdAt, id])
+  @@index([productId])
+  @@map("jobs")
+}
+
+model WorkflowBatch {
+  id        String              @id
+  userId    String?             @map("user_id")
+  productId String              @map("product_id")
+  status    String
+  createdAt DateTime            @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime            @map("updated_at") @db.Timestamptz(3)
+  product   Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user      User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  entries   WorkflowExecution[]
+
+  @@index([productId, createdAt(sort: Desc)])
+  @@map("workflow_batches")
+}
+
+model WorkflowExecution {
+  id         String        @id
+  batchId    String        @map("batch_id")
+  jobId      String?       @unique @map("job_id")
+  platformId String        @map("platform_id")
+  status     String
+  errors     Json          @default("[]") @db.JsonB
+  createdAt  DateTime      @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime      @map("updated_at") @db.Timestamptz(3)
+  batch      WorkflowBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  job        WorkspaceJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@unique([batchId, platformId])
+  @@index([batchId, status])
+  @@map("workflow_executions")
+}
+
+model MigrationCheckpoint {
+  id          String   @id
+  completedAt DateTime @default(now()) @map("completed_at") @db.Timestamptz(3)
+  recordCounts Json    @map("record_counts") @db.JsonB
+
+  @@map("migration_checkpoints")
+}
+
+model RecordingSource {
+  id         String      @id
+  name       String?
+  origin     String?
+  sourceHash String?     @map("source_hash")
+  content    String?     @db.Text
+  metadata   Json        @default("{}") @db.JsonB
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  recordings Recording[]
+
+  @@map("recording_sources")
+}
+
+model Recording {
+  id            String              @id
+  name          String
+  origin        String              @default("")
+  startUrl      String              @default("") @map("start_url")
+  sourceId      String?             @map("source_id")
+  sourceHash    String?             @map("source_hash")
+  revision      Int                 @default(1)
+  archived      Boolean             @default(false)
+  stepsChecksum String              @map("steps_checksum")
+  stepCount     Int                 @default(0) @map("step_count")
+  metadata      Json                @default("{}") @db.JsonB
+  createdAt     DateTime            @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime            @map("updated_at") @db.Timestamptz(3)
+  source        RecordingSource?    @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  steps         RecordingStep[]
+  revisions     RecordingRevision[]
+  scenarios     Scenario[]
+  runs          RecordingRun[]
+  savedValues   SavedValue[]
+
+  @@index([origin, archived])
+  @@map("recordings")
+}
+
+model RecordingStep {
+  id          String    @id
+  recordingId String    @map("recording_id")
+  stepOrder   Int       @map("step_order")
+  actionType  String    @map("action_type")
+  target      String    @default("")
+  selector    String?   @db.Text
+  selectors   Json      @default("[]") @db.JsonB
+  value       String?   @db.Text
+  timingMs    Int?      @map("timing_ms")
+  checksum    String
+  metadata    Json      @default("{}") @db.JsonB
+  recording   Recording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, stepOrder])
+  @@index([recordingId, stepOrder])
+  @@map("recording_steps")
+}
+
+model RecordingRevision {
+  id            String    @id
+  recordingId   String    @map("recording_id")
+  revision      Int
+  stepsChecksum String    @map("steps_checksum")
+  snapshot      Json      @db.JsonB
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  recording     Recording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, revision])
+  @@map("recording_revisions")
+}
+
+model Scenario {
+  id          String     @id
+  recordingId String?    @map("recording_id")
+  name        String
+  description String     @default("")
+  steps       Json       @default("[]") @db.JsonB
+  metadata    Json       @default("{}") @db.JsonB
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  recording   Recording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@map("scenarios")
+}
+
+model RecordingRun {
+  id           String     @id
+  recordingId  String?    @map("recording_id")
+  recipeName   String     @default("") @map("recipe_name")
+  status       String
+  cursor       Int        @default(0)
+  stepCount    Int        @default(0) @map("step_count")
+  skippedCount Int        @default(0) @map("skipped_count")
+  snapshot     Json       @db.JsonB
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  recording    Recording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@index([recordingId, createdAt(sort: Desc)])
+  @@map("recording_runs")
+}
+
+model SavedValue {
+  id          String    @id
+  recordingId String    @map("recording_id")
+  fieldKey    String    @map("field_key")
+  value       Json      @db.JsonB
+  savedAt     DateTime? @map("saved_at") @db.Timestamptz(3)
+  recording   Recording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, fieldKey])
+  @@map("saved_values")
+}
+
+model UseCase {
+  id          String   @id
+  userId      String?  @map("user_id")
+  name        String
+  description String   @default("")
+  details     Json     @db.JsonB
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, name, id])
+  @@index([name, id])
+  @@map("use_cases")
+}
