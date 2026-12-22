@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { compileRecording, normalizeRecording } from '../shared/recording.js';
+import { compileRecording, normalizeRecording } from '../server/src/shared/recording.js';
 
 const seed = readFileSync(new URL('../recordings/archive/source.uiv.txt', import.meta.url), 'utf8');
 const semanticSteps = compiled => compiled.candidates.flatMap(candidate => candidate.steps.map(({ op, target, value, url, fieldId, originalAction, clickCount }) => ({ op, target, value, url, fieldId, originalAction, clickCount })));

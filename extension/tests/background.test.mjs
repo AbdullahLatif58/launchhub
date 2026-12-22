@@ -5,21 +5,23 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import {createApp} from '../../server/app.mjs';
-import {pageTask} from '../src/dom.js';
-import {googleTask} from '../src/google.js';
+import {createCredentialRequest,openCredentialEnvelope,sealValueForPublicKey} from '../src/auth/credential-transport.js';
+import {pageTask} from '../src/shared/dom.js';
+import {googleTask} from '../src/shared/google.js';
+import {CHECKPOINT_KEY} from '../src/auth/session.js';
 
 // Actual service worker + actual HTTP persistence, with a simulated Chrome/CDP
 // transport. This deliberately does not claim real-site browser verification.
 const eventBus=()=>({listeners:[],addListener(fn){this.listeners.push(fn);},emit(...args){for(const fn of this.listeners)fn(...args);}});
 function chromeFixture() {
-  const saved={},tabs=new Map(),commands=[],values={},attached=new Set(),tabUpdates=[],writes=[];
-  let nextId=1,published=false,pointTarget='',loginVisible=false,loginMode='none',googleStage=null,googleTabId=null;
+  const saved={},sessionSaved={},tabs=new Map(),commands=[],values={},attached=new Set(),tabUpdates=[],writes=[];
+  let nextId=1,published=false,pointTarget='',loginVisible=false,loginMode='none',googleStage=null,googleTabId=null,siteEmails=[];
   const googleClicks=[];
   const debuggerEvents=eventBus(),messages=eventBus();
   const chrome={
     runtime:{id:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',getManifest:()=>({version:'1.0.0'}),getURL:path=>`chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/${path}`,
       onMessage:messages,onInstalled:eventBus(),onStartup:eventBus()},
-    storage:{local:{async get(key){return{[key]:structuredClone(saved[key])};},async set(data){Object.assign(saved,structuredClone(data));}}},
+    storage:{local:{async get(key){return{[key]:structuredClone(saved[key])};},async set(data){Object.assign(saved,structuredClone(data));},async remove(key){delete saved[key];},async setAccessLevel(){}},session:{async get(key){return{[key]:structuredClone(sessionSaved[key])};},async set(data){Object.assign(sessionSaved,structuredClone(data));},async remove(key){delete sessionSaved[key];},async setAccessLevel(){}}},
     alarms:{async create(){},onAlarm:eventBus()},sidePanel:{async setPanelBehavior(){}},
     tabs:{
       onCreated:eventBus(),onUpdated:eventBus(),onRemoved:eventBus(),
@@ -56,7 +58,10 @@ function chromeFixture() {
           assert.ok(params.expression.startsWith(prefix),'only packaged pageTask may execute');
           const p=JSON.parse(params.expression.slice(prefix.length+1,-1));
           let value;
-          if(p.mode==='ready')value={ready:true,url:tab.url};
+          if(p.mode==='authPageReady')value={ready:true,url:tab.url};
+          else if(p.mode==='authSessionState')value={status:loginVisible?'logged-out':'authenticated',evidence:loginVisible?'fixture-login-form':'fixture-account-session',url:tab.url};
+          else if(p.mode==='authIdentity')value={emails:[...siteEmails]};
+          else if(p.mode==='ready')value={ready:true,url:tab.url};
           else if(p.mode==='challenge')value={blocking:false,url:tab.url};
           else if(p.mode==='loginForm')value={found:loginVisible&&!loginMode.startsWith('google-'),unambiguous:loginVisible&&loginMode==='unambiguous',url:tab.url};
           else if(p.mode==='fillLogin'){assert.equal(new URL(tab.url).origin,p.expectedOrigin);value={ok:loginVisible&&loginMode==='unambiguous'};}
@@ -89,14 +94,15 @@ function chromeFixture() {
   async function send(message,baseUrl){
     return new Promise(resolve=>messages.listeners[0](message,{id:chrome.runtime.id,url:`${baseUrl}/`,tab:{id:99,url:`${baseUrl}/`}},resolve));
   }
-  return{chrome,send,saved,commands,values,tabUpdates,writes,googleClicks,setLoginMode(mode){loginMode=mode;}};
+  return{chrome,send,saved,sessionSaved,commands,values,tabUpdates,writes,googleClicks,setLoginMode(mode){loginMode=mode;},setSiteEmails(emails){siteEmails=[...emails];}};
 }
 
-test('direct Chrome run persists real checkpoints and verifies a completed sequence through the server',async()=>{
+test('queue heartbeat dispatches a Chrome run that persists checkpoints and verifies its sequence',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'launchhub-runner-test-'));
   const {server,store,operatorToken}=await createApp({dataDir:dir,seed:false});
   server.listen(0,'127.0.0.1');await once(server,'listening');
-  const base=`http://127.0.0.1:${server.address().port}`;
+  const serverBase=`http://127.0.0.1:${server.address().port}`,base='http://127.0.0.1:3001',previousFetch=globalThis.fetch;
+  globalThis.fetch=(input,init)=>{const url=typeof input==='string'?input:input.url;return previousFetch(url.startsWith(base+'/')?url.replace(base,serverBase):input,init);};
   const previousChrome=globalThis.chrome;
   const fixture=chromeFixture();globalThis.chrome=fixture.chrome;
   let token='';
@@ -104,12 +110,33 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     const res=await fetch(base+path,{method,headers:{'X-LaunchHub':'1','X-LaunchHub-Operator':operatorToken,...(token?{Authorization:`Bearer ${token}`} : {}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
     const value=await res.json();assert.ok(res.ok,JSON.stringify(value));return value;
   };
+  const queueRun=async(recipeId,values,signin)=>{
+    const job=await call('/api/workspace/jobs',{recipeId,values,signin});
+    await call('/api/workspace/queue/control',{action:'start'});
+    const wake=await fixture.send({type:'QUEUE_WAKE'},base);assert.equal(wake.ok,true,wake.error);
+    let assigned=null;
+    for(let n=0;n<120;n++){
+      const listing=await call('/api/workspace/jobs?limit=100');
+      assigned=listing.items.find(item=>item.id===job.id);
+      if(assigned?.runId)break;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+      assert.ok(assigned?.runId,`queue did not dispatch job ${job.id}: ${JSON.stringify({wake,assigned,queue:await call('/api/workspace/queue/state'),extension:await fixture.send({type:'STATUS'},base)})}`);
+    return call(`/api/runs/${assigned.runId}`);
+  };
   try {
-    await import(`../src/background.js?test=${Date.now()}`);
+    await import(`../src/background/service-worker.js?test=${Date.now()}`);
     const state=await call('/api/state');
     token=state.bridgeToken;
-    assert.equal((await fixture.send({type:'CONNECT',baseUrl:base,token:state.bridgeToken},base)).ok,true);
+    const connectionKey=await fixture.send({type:'CONNECT_KEY'},base);
+    assert.equal(connectionKey.ok,true);
+    const encryptedToken=await sealValueForPublicKey(state.bridgeToken,connectionKey.publicKey);
+    assert.equal((await fixture.send({type:'CONNECT',baseUrl:base,encryptedToken},base)).ok,true);
     assert.equal((await fixture.send({type:'STATUS'},'http://localhost:6553')).ok,false,'another local origin must not control this connection');
+    assert.equal((await fixture.send({type:'STATUS'},'http://localhost:3000')).ok,true,'the previous explicitly authorized dashboard port remains supported');
+    assert.equal((await fixture.send({type:'STATUS'},'http://localhost:3001')).ok,true,'the current explicitly authorized dashboard port can control the connected runner');
+    const panelState=await fixture.send({type:'STATUS'},base);
+    assert.equal(panelState.ok,true);assert.equal(panelState.connected,true);assert.equal(panelState.active,null);
     const source=[
       "uiv.goto('https://example.test/form');",
       "uiv.goto('https://example.test/form');",
@@ -122,19 +149,22 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     const recipe=recipes[0];
     await call(`/api/recordings/${recipe.id}`,{success:{target:'id=success'}},'PATCH');
     const values=Object.fromEntries(recipe.fields.map(f=>[f.id,f.target==='id=name'?'Customer replacement':'Free']));
-    const {run}=await call('/api/runs',{recipeId:recipe.id,values});
-    assert.equal(run.status,'ready');
-    const start=await fixture.send({type:'RUN',runId:run.id},base);assert.equal(start.ok,true,start.error);
+    const run=await queueRun(recipe.id,values);
+    assert.ok(run.queueJobId);
     let complete;
     for(let n=0;n<120;n++){
       complete=await call(`/api/runs/${run.id}`);
       if(['completed','verified','failed'].includes(complete.status))break;
       await new Promise(resolve=>setTimeout(resolve,50));
     }
-    assert.equal(complete.status,'verified',complete.lastError);
+    assert.equal(complete.status,'verified',JSON.stringify({status:complete.status,lastError:complete.lastError,cursor:complete.cursor,events:complete.events.slice(-8)}));
     assert.equal(complete.cursor,6);
     assert.equal(complete.events.filter(e=>e.kind==='step_completed').length,6);
-    assert.equal(complete.events.find(e=>e.kind==='step_completed'&&e.index===2).details.manual,true);
+    const recordedGoogle=complete.events.find(e=>e.kind==='step_completed'&&e.index===2);
+    assert.equal(recordedGoogle.details.op,'auth');
+    assert.equal(recordedGoogle.details.manual,false);
+    assert.equal(recordedGoogle.details.handledBy,'authenticated-session',JSON.stringify(recordedGoogle));
+    assert.equal(recordedGoogle.details.dispatched,false,'the original positional Google selector is resolved by the shared auth handler');
     assert.equal(fixture.values['id=name'],'Customer replacement');
     assert.equal(fixture.values['id=pricing'],'Paid');
     assert.equal(fixture.commands.filter(c=>c.method==='Page.navigate').length,2);
@@ -142,14 +172,13 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     assert.ok(complete.events.at(-1).details.evidence);
     assert.equal(JSON.stringify(fixture.saved).includes('Customer replacement'),false,'form data stays on the server');
     assert.equal(JSON.stringify(fixture.saved).includes('Recorded sample'),false,'recipe source is not persisted in extension storage');
+    assert.ok(fixture.saved[CHECKPOINT_KEY],'the local checkpoint is persisted outside session storage for worker recovery');
     // An absent/invalid selector must leave the cursor at the failing step.
     const other=await call('/api/recordings',{name:'Broken selector',source:"uiv.goto('https://example.test/form');\nuiv.page.click('css=[');"});
-    const second=await call('/api/runs',{recipeId:other.recipes[0].id,values:{}});
-    await new Promise(resolve=>setTimeout(resolve,100));
-    assert.equal((await fixture.send({type:'RUN',runId:second.run.id},base)).ok,true);
+    const second=await queueRun(other.recipes[0].id,{});
     let failed;
     for(let n=0;n<80;n++){
-      failed=await call(`/api/runs/${second.run.id}`);
+      failed=await call(`/api/runs/${second.id}`);
       if(failed.status==='failed')break;
       await new Promise(resolve=>setTimeout(resolve,50));
     }
@@ -157,6 +186,12 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     assert.match(failed.lastError,/Step 2 failed after 1 completed steps/);
     assert.equal(failed.events.at(-1).details.failedStepNumber,2);
     assert.equal(failed.events.filter(e=>e.kind==='step_completed').length,1);
+    // A failed queue item needs explicit review before this same runner starts
+    // later work. Cancel this simulated failure after checking its recovery data.
+    await call(`/api/runs/${second.id}/control`,{action:'cancel'});
+    const cancelledJob=(await call('/api/workspace/jobs?limit=100')).items.find(item=>item.runId===second.id);
+    assert.equal(cancelledJob.status,'cancelled','cancelling a reviewed failed run releases its queue item');
+    await call('/api/workspace/queue/control',{action:'start'});
     // Literal selectWindow commands are real actions, scoped to tabs opened
     // by this recording; following field entry must use that selected tab.
     const switched=await call('/api/recordings',{name:'Recorded tab switches',source:[
@@ -168,12 +203,10 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
       "uiv.page.fill('id=linkedin','https://example.test/recorded-profile');"
     ].join('\n')});
     const switchRecipe=switched.recipes[0];
-    const third=await call('/api/runs',{recipeId:switchRecipe.id,values:Object.fromEntries(switchRecipe.fields.map(f=>[f.id,f.target==='id=contact'?'New contact':'https://example.test/customer-profile']))});
-    await new Promise(resolve=>setTimeout(resolve,100));
-    const switchStart=await fixture.send({type:'RUN',runId:third.run.id},base);assert.equal(switchStart.ok,true,switchStart.error);
+    const third=await queueRun(switchRecipe.id,Object.fromEntries(switchRecipe.fields.map(f=>[f.id,f.target==='id=contact'?'New contact':'https://example.test/customer-profile'])));
     let switchedRun;
     for(let n=0;n<120;n++){
-      switchedRun=await call(`/api/runs/${third.run.id}`);
+      switchedRun=await call(`/api/runs/${third.id}`);
       if(['completed','failed'].includes(switchedRun.status))break;
       await new Promise(resolve=>setTimeout(resolve,50));
     }
@@ -195,26 +228,42 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
       "uiv.page.fill('id=name','Sample');",
       "uiv.page.click('id=submit');"
     ].join('\n')})).recipes[0];
+    await store.mutate(data=>{data.recipes[authRecipe.id].signinMethods=['google','email-password'];});
     assert.equal(authRecipe.steps[1].authEntry,true);
     const authValues=Object.fromEntries(authRecipe.fields.map(f=>[f.id,'Client data']));
     await new Promise(resolve=>setTimeout(resolve,100));
-    const existing=(await call('/api/runs',{recipeId:authRecipe.id,values:authValues,signin:{alreadyLoggedIn:true,method:'existing'}})).run;
-    assert.equal((await fixture.send({type:'RUN',runId:existing.id},base)).ok,true);
+    fixture.setSiteEmails(['client@example.test']);
+    const authEntryClicksBefore=fixture.commands.filter(c=>c.method==='DOM.getContentQuads'&&c.params.objectId==='node:id=login-entry').length;
+    const googleClicksBefore=fixture.googleClicks.length;
+    const existing=await queueRun(authRecipe.id,authValues,{alreadyLoggedIn:true,method:'email-password',email:'client@example.test'});
     const untilDone=async id=>{let r;for(let n=0;n<200;n++){r=await call(`/api/runs/${id}`);if(['completed','verified','failed'].includes(r.status))return r;await new Promise(resolve=>setTimeout(resolve,40));}return r;};
     const existingDone=await untilDone(existing.id);
     assert.equal(existingDone.status,'completed',existingDone.lastError);
     assert.equal(existingDone.events.find(e=>e.kind==='step_completed'&&e.index===1).details.handledBy,'existing-session');
     assert.equal(existingDone.events.find(e=>e.kind==='step_completed'&&e.index===1).details.dispatched,false);
+    assert.equal(fixture.commands.filter(c=>c.method==='DOM.getContentQuads'&&c.params.objectId==='node:id=login-entry').length,authEntryClicksBefore,'an existing session dispatches no login or signup clicks');
+    assert.equal(fixture.googleClicks.length,googleClicksBefore,'an existing session dispatches no Google account or Continue clicks');
+    fixture.setSiteEmails(['other@example.test']);
+    const mismatchClicksBefore=fixture.commands.filter(c=>c.method==='DOM.getContentQuads'&&c.params.objectId==='node:id=login-entry').length;
+    const mismatchGoogleBefore=fixture.googleClicks.length;
+    const wrongAccount=await queueRun(authRecipe.id,authValues,{alreadyLoggedIn:true,method:'email-password',email:'client@example.test'});
+    let wrongAccountState;
+    for(let n=0;n<100;n++){wrongAccountState=await call(`/api/runs/${wrongAccount.id}`);if(['paused','failed'].includes(wrongAccountState.status))break;await new Promise(resolve=>setTimeout(resolve,40));}
+    assert.equal(wrongAccountState.status,'paused',wrongAccountState.lastError);
+    assert.match(wrongAccountState.lastError,/different signed-in account/i);
+    assert.equal(fixture.commands.filter(c=>c.method==='DOM.getContentQuads'&&c.params.objectId==='node:id=login-entry').length,mismatchClicksBefore);
+    assert.equal(fixture.googleClicks.length,mismatchGoogleBefore);
+    await call(`/api/runs/${wrongAccount.id}/control`,{action:'cancel'});
+    await call('/api/workspace/queue/control',{action:'start'});
+    fixture.setSiteEmails([]);
 
     // Real HTTP one-use credential delivery. The secret is used solely in
     // the packaged helper, is never written to checkpoint or server state,
     // and the explicit Sign in button receives a single trusted click.
     fixture.setLoginMode('unambiguous');
-    const emailRun=(await call('/api/runs',{recipeId:authRecipe.id,values:authValues,signin:{alreadyLoggedIn:false,method:'email-password',email:'client@example.test'}})).run;
+    const emailRun=await queueRun(authRecipe.id,authValues,{alreadyLoggedIn:false,method:'email-password',email:'client@example.test'});
     const secret='ephemeral-password-must-never-persist';
     await call(`/api/runs/${emailRun.id}/credentials`,{password:secret});
-    await new Promise(resolve=>setTimeout(resolve,100));
-    assert.equal((await fixture.send({type:'RUN',runId:emailRun.id},base)).ok,true);
     const emailDone=await untilDone(emailRun.id);
     assert.equal(emailDone.status,'completed',emailDone.lastError);
     assert.equal(fixture.commands.filter(c=>c.method==='Runtime.evaluate'&&c.params.expression.includes('"mode":"fillLogin"')).length,1);
@@ -228,9 +277,7 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     for (const mode of ['google-existing','google-signup']) {
       fixture.setLoginMode(mode);
       const previousClicks=fixture.googleClicks.length;
-      const googleRun=(await call('/api/runs',{recipeId:authRecipe.id,values:authValues,signin:{alreadyLoggedIn:false,method:'google',email:'client@example.com'}})).run;
-      await new Promise(resolve=>setTimeout(resolve,100));
-      const googleStart=await fixture.send({type:'RUN',runId:googleRun.id},base);assert.equal(googleStart.ok,true,googleStart.error);
+      const googleRun=await queueRun(authRecipe.id,authValues,{alreadyLoggedIn:false,method:'google',email:'client@example.com'});
       const googleDone=await untilDone(googleRun.id);
       assert.equal(googleDone.status,'completed',googleDone.lastError);
       assert.deepEqual(fixture.googleClicks.slice(previousClicks),mode==='google-signup'?['account','continue']:['account']);
@@ -243,26 +290,32 @@ test('direct Chrome run persists real checkpoints and verifies a completed seque
     }
 
     fixture.setLoginMode('ambiguous');
-    const ambiguous=(await call('/api/runs',{recipeId:authRecipe.id,values:authValues,signin:{alreadyLoggedIn:false,method:'email-password',email:'client@example.test'}})).run;
+    const ambiguous=await queueRun(authRecipe.id,authValues,{alreadyLoggedIn:false,method:'email-password',email:'client@example.test'});
     await call(`/api/runs/${ambiguous.id}/credentials`,{password:'unconsumed-secret'});
-    await new Promise(resolve=>setTimeout(resolve,100));
-    assert.equal((await fixture.send({type:'RUN',runId:ambiguous.id},base)).ok,true);
     let paused;
     for(let n=0;n<100;n++){paused=await call(`/api/runs/${ambiguous.id}`);if(paused.status==='paused')break;await new Promise(resolve=>setTimeout(resolve,40));}
     assert.equal(paused.status,'paused');
-    assert.equal((await call(`/api/runs/${ambiguous.id}/credentials`)).password,'unconsumed-secret','ambiguous form must not consume a password');
+    const unconsumed=await createCredentialRequest();
+    const envelope=await call(`/api/runs/${ambiguous.id}/credentials/consume`,{publicKey:unconsumed.publicKey});
+    assert.equal(envelope.password,undefined,'credential API responses must contain ciphertext only');
+    assert.equal(await openCredentialEnvelope(envelope,unconsumed.privateKey),'unconsumed-secret','ambiguous forms must not consume a password');
     await fixture.send({type:'CONTROL',runId:ambiguous.id,action:'cancel'},base);
     await new Promise(resolve=>setTimeout(resolve,1100));
 
     // An old run snapshot is refused without keeping a worker run lock.
-    const stale=(await call('/api/runs',{recipeId:authRecipe.id,values:authValues})).run;
-    await store.mutate(data=>{data.runs[stale.id].requiresRestart=true;data.runs[stale.id].status='paused';});
-    const rejected=await fixture.send({type:'RUN',runId:stale.id},base);
-    assert.equal(rejected.ok,false);assert.match(rejected.error,/older recording snapshot/);
+    const staleJob=await call('/api/workspace/jobs',{recipeId:authRecipe.id,values:authValues,signin:{alreadyLoggedIn:true,method:'existing'}});
+    await store.mutate(data=>{data.recipes[authRecipe.id].revision++;});
+    await call('/api/workspace/queue/control',{action:'start'});
+    const rejected=await fixture.send({type:'QUEUE_WAKE'},base);assert.equal(rejected.ok,true);
+    const staleStatus=(await call('/api/workspace/jobs?limit=100')).items.find(item=>item.id===staleJob.id);
+    assert.equal(staleStatus.status,'queued');assert.equal(staleStatus.runId,null,'an outdated recording revision is never dispatched');
     assert.equal((await fixture.send({type:'STATUS'},base)).active,null);
+    assert.equal(fixture.saved[CHECKPOINT_KEY],undefined,'explicit cancellation clears its execution checkpoint');
+    assert.equal(fixture.sessionSaved[CHECKPOINT_KEY],undefined,'session storage is not the source of truth for runner recovery');
   } finally {
     await new Promise(resolve=>setTimeout(resolve,100));
     await new Promise(resolve=>server.close(resolve));
+    globalThis.fetch=previousFetch;
     globalThis.chrome=previousChrome;
     await rm(dir,{recursive:true,force:true});
   }

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {compileRecording} from '../shared/recording.js';
-import {configureNoonlaunch} from '../server/sites/noonlaunch.mjs';
-import {configureShipgrowth,patchShipgrowthAuth} from '../server/sites/shipgrowth.mjs';
-import {patchLateSites} from '../server/sites/late-fixes.mjs';
-import {BrowserDriver} from '../extension/src/browser.js';
-async function recipe(name){return compileRecording(await readFile(new URL(`../recordings/${name}.uiv.txt`,import.meta.url),'utf8')).candidates[0];}
+import {compileRecording} from '../server/src/shared/recording.js';
+import {configureNoonlaunch} from '../server/platforms/adapters/sites/noonlaunch.mjs';
+import {configureShipgrowth,patchShipgrowthAuth} from '../server/platforms/adapters/sites/shipgrowth.mjs';
+import {patchLateSites} from '../server/platforms/adapters/sites/late-fixes.mjs';
+import {BrowserDriver} from '../extension/src/shared/browser.js';
+async function recipe(name){const file=name==='tinylaunch'?'archive/source':name;const candidates=compileRecording(await readFile(new URL(`../recordings/${file}.uiv.txt`,import.meta.url),'utf8')).candidates;return candidates.find(candidate=>name!=='tinylaunch'||new URL(candidate.origin).hostname.replace(/^www\./,'')==='tinylaunch.com');}
 test('NoonLaunch keeps product URL separate from plan and requires authenticated landing and a launch screen',async()=>{const r=await recipe('noonlaunch');configureNoonlaunch(r);assert.ok(patchLateSites(r));assert.equal(r.steps.length,27);assert.equal(r.steps[7].fieldId,r.fields[0].id);assert.equal(r.steps[21].fieldId,undefined);assert.equal(r.steps[21].target,'noonlaunch=free-plan');assert.equal(r.steps[5].url,'https://noonlaunch.com/submit');assert.equal(r.authBlocks[0].afterTarget,'noonlaunch=session');assert.equal(r.steps[20].siteAction,'noonlaunch-next');assert.deepEqual(r.fields[2].validation,{minLength:10,maxLength:70});assert.deepEqual(r.fields[3].validation,{maxLength:600});assert.equal(patchLateSites(r),false);});
 test('Late recipe migration does not modify Directree or any other previously working recipe',async()=>{for(const name of ['directree','curateclick','findasaas','tinylaunch','nxgntools','alternativeto','aipulse']){const r=await recipe(name),before=structuredClone(r);assert.equal(patchLateSites(r),false);assert.deepEqual(r,before);}});
 test('ShipGrowth analyze re-resolves the exact button and waits for generated queue',async()=>{const r=await recipe('shipgrowth');configureShipgrowth(r);patchShipgrowthAuth(r);assert.ok(patchLateSites(r));const driver=new BrowserDriver({}),calls=[];const found={context:{tabId:1},result:{label:'Analyze My Website'}};driver.waitTarget=async(target)=>{calls.push(target);return found;};driver.click=async(_c,target)=>calls.push('click:'+target);assert.deepEqual(await driver.execute(r.steps[11],undefined,found),{analysisCompleted:true});assert.deepEqual(calls,['shipgrowth=session','shipgrowth=analyze','click:shipgrowth=analyze','shipgrowth=queue-dropdown']);});

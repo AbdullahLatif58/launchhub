@@ -1,23 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BrowserDriver, isLocalServer, valueForStep} from '../src/browser.js';
+import {BrowserDriver, isLocalServer, valueForStep, stableSemanticStep, verifyBooleanFields} from '../src/shared/browser.js';
 
 // These are transport simulations, not a live Chrome/site acceptance test.
 function fixture() {
-  const commands = [],tabUpdates=[];
+  const commands = [],tabUpdates=[],tab={id:1,url:'https://example.test/form',status:'complete'};
   const chrome = {
     debugger: {
-      async sendCommand(source, method, params) { commands.push({source,method,params}); return {}; },
+      async sendCommand(source, method, params) { commands.push({source,method,params});if(method==='Page.navigate'){tab.status='loading';setTimeout(()=>{tab.url=params.url;tab.status='complete';},5);}return {}; },
       async attach() {}, async detach() {}
     },
-    tabs: {async get(id) {return {id,url:'https://example.test/form'};}, async create(){return{id:1,url:'about:blank'};},
+    tabs: {async get(id) {return {...tab,id};}, async create(){tab.url='about:blank';return{id:1,url:'about:blank'};},
       async update(id,patch){tabUpdates.push({id,...patch});return{id,url:'https://example.test/form'};}}
   };
   const driver = new BrowserDriver(chrome);
   driver.configure({origin:'https://example.test',steps:[]}, {tabId:1,tabIds:[1]});
   driver.ensureTab = async () => 1;
   driver.settle = async () => {};
-  return {driver,commands,chrome,tabUpdates};
+  return {driver,commands,chrome,tabUpdates,tab};
 }
 const match = {context:{tabId:1},result:{visible:true,type:'text',label:'Product name'}};
 
@@ -28,11 +28,49 @@ test('connection only accepts an uncredentialed loopback HTTP origin', () => {
 
 test('recorded repeated navigations are dispatched repeatedly, in order', async () => {
   const {driver,commands}=fixture();
+  driver.evaluate=async()=>({ready:true});
   await driver.go('https://example.test/');
   await driver.go('https://example.test/');
-  assert.deepEqual(commands.map(c=>[c.method,c.params.url]), [
+  assert.deepEqual(commands.filter(c=>c.method==='Page.navigate').map(c=>[c.method,c.params.url]), [
     ['Page.navigate','https://example.test/'],['Page.navigate','https://example.test/']
   ]);
+});
+
+test('a goto from about:blank waits for the committed website before completing',async()=>{
+  const {driver,tab,commands}=fixture();tab.url='about:blank';
+  driver.evaluate=async()=>({ready:true});
+  const result=await driver.go('https://example.test/submit');
+  assert.equal(tab.url,'https://example.test/submit');assert.equal(result.url,tab.url);
+  assert.equal(commands.some(command=>command.method==='Page.navigate'),true);
+});
+
+test('dynamic React field IDs resolve through the saved semantic field label at runtime',()=>{
+  const run={origin:'https://www.aipulse.fyi',fields:[{id:'f001',label:'App name',type:'text'}]};
+  const original={op:'fill',fieldId:'f001',target:'id=_r_0_-form-item'};
+  const step=stableSemanticStep(run,original);
+  assert.equal(step.target,'input=App name');assert.equal(step.recordedTarget,original.target);assert.equal(original.target,'id=_r_0_-form-item');
+  const boolean=stableSemanticStep({...run,fields:[{id:'freePlan',label:'Has Free Plan',type:'boolean'}]},{op:'setBoolean',fieldId:'freePlan',controlLabel:'Has Free Plan',target:'id=dynamic_checkbox'});
+  assert.equal(boolean.target,'boolean=Has Free Plan');assert.equal(boolean.recordedTarget,'id=dynamic_checkbox');
+});
+
+test('TinyLaunch continues an existing maker profile without requesting another handle',async()=>{
+  const {driver}=fixture(),calls=[];
+  driver.waitTarget=async target=>({context:{tabId:1},result:{target}});
+  driver.find=async target=>({context:{tabId:1},result:{target}});
+  driver.evaluate=async(_context,payload)=>{calls.push(payload);return payload.mode==='readValue'?{ok:true,value:'saved-maker'}:{ok:true};};
+  driver.click=async(_context,target)=>{calls.push({click:target});};
+  const result=await driver.execute({op:'wait',siteAction:'tiny-onboarding',target:'any=id=url||id=handle'});
+  assert.equal(result.productFormVerified,true);
+  assert.equal(calls.some(call=>call.mode==='fill'),false);
+  assert.ok(calls.some(call=>call.mode==='readValue'&&call.target==='id=handle'));
+});
+
+test('TinyLaunch pauses for a maker handle only when onboarding has no existing value',async()=>{
+  const {driver}=fixture();
+  driver.waitTarget=async target=>({context:{tabId:1},result:{target}});
+  driver.find=async target=>({context:{tabId:1},result:{target}});
+  driver.evaluate=async()=>({ok:true,value:''});
+  await assert.rejects(driver.execute({op:'wait',siteAction:'tiny-onboarding',target:'any=id=url||id=handle'}),{code:'HUMAN_REQUIRED'});
 });
 
 test('navigation outside the recording origin is rejected before dispatch', async () => {
@@ -315,12 +353,69 @@ test('AI Pulse feature runner adds ten separate values, each confirmed before th
   assert.equal(commands.filter(c=>c.params.key==='Enter'&&c.params.type==='keyDown').length,10,'retry does not duplicate confirmed chips');
 });
 test('pricing checkbox uses requested state and does not toggle it on retry',async()=>{
-  const {driver,commands}=fixture();let checked=false;driver.point=async()=>({x:12,y:34});driver.evaluate=async()=>({ok:true,checked});
+  const {driver,commands}=fixture();let checked=false;const states=[];driver.point=async()=>({x:12,y:34});driver.evaluate=async(_context,payload)=>{states.push(payload);return{ok:true,checked};};
   const send=driver.send.bind(driver);driver.send=async(source,method,params)=>{const result=await send(source,method,params);if(params.type==='mouseReleased')checked=!checked;return result;};
   const found={context:{tabId:1},result:{visible:true,type:'checkbox'}};
-  assert.equal((await driver.execute({op:'setBoolean',target:'id=trial'},true,found)).valueVerified,true);
-  assert.equal((await driver.execute({op:'setBoolean',target:'id=trial'},true,found)).alreadySet,true);
+  const step={op:'setBoolean',target:'boolean=Has Free Plan',controlLabel:'Has Free Plan',fallbackTargets:['id=_R_linpflb_-form-item','xpath=/html/body/div[2]/div[2]/form/div[5]/div/input']};
+  assert.equal((await driver.execute(step,true,found)).valueVerified,true);
+  assert.equal((await driver.execute(step,true,{...found,result:{...found.result,label:'React rerendered checkbox'}})).alreadySet,true);
   assert.equal(commands.filter(c=>c.params.type==='mousePressed').length,1);
+  assert.ok(states.every(payload=>payload.fallbackTargets===step.fallbackTargets),'state is reread through the same fallback-aware resolver after the React rerender and retry');
+});
+
+test('AI Pulse boolean playback reconciles every saved combination after rerenders and retries',async()=>{
+  const labels=['Has Free Plan','Has Free Trial'];
+  const locators={
+    'Has Free Plan':['id=_R_linpflb_-form-item','xpath=/html/body/div[2]/div[2]/form/div[5]/div/input'],
+    'Has Free Trial':['id=_R_15inpflb_-form-item','xpath=/html/body/div[2]/div[2]/form/div[5]/div[2]/input'],
+  };
+  for(const initialPlan of [false,true])for(const initialTrial of [false,true])
+    for(const desiredPlan of [false,true])for(const desiredTrial of [false,true]){
+      const {driver,commands}=fixture();
+      const checked=new Map([[labels[0],initialPlan],[labels[1],initialTrial]]);
+      let activeLabel=null;
+      driver.point=async(_context,target,_mode,extra)=>{
+        activeLabel=target==='boolean=Has Free Plan'?labels[0]:labels[1];
+        assert.deepEqual(extra.fallbackTargets,locators[activeLabel]);
+        return{x:12,y:34};
+      };
+      driver.evaluate=async(_context,payload)=>({ok:true,checked:checked.get(payload.controlLabel)});
+      const send=driver.send.bind(driver);
+      driver.send=async(source,method,params)=>{
+        const result=await send(source,method,params);
+        if(params.type==='mouseReleased')checked.set(activeLabel,!checked.get(activeLabel));
+        return result;
+      };
+      for(const [label,value] of [[labels[0],desiredPlan],[labels[1],desiredTrial]]){
+        const step={op:'setBoolean',target:`boolean=${label}`,controlLabel:label,fallbackTargets:locators[label]};
+        const found={context:{tabId:1},result:{visible:true,type:'checkbox'}};
+        assert.equal((await driver.execute(step,value,found)).valueVerified,true);
+        assert.equal(checked.get(label),value);
+        assert.equal((await driver.execute(step,value,{...found,result:{...found.result,label:'React rerendered checkbox'}})).alreadySet,true);
+        assert.equal(checked.get(label),value,'retry preserves the requested state');
+      }
+      assert.equal(commands.filter(command=>command.params.type==='mousePressed').length,
+        Number(initialPlan!==desiredPlan)+Number(initialTrial!==desiredTrial));
+    }
+});
+
+test('final AI Pulse boolean verification preserves all free plan and free trial combinations',async()=>{
+  for(const freePlan of [false,true])for(const freeTrial of [false,true]){
+    const labels={'Has Free Plan':freePlan,'Has Free Trial':freeTrial};
+    const driver={stopCheck(){},async find(target){return{context:{tabId:1},result:{target}};},async evaluate(_context,payload){return{ok:true,checked:labels[payload.controlLabel]};}};
+    const run={fields:[{id:'plan',label:'Has Free Plan',type:'boolean'},{id:'trial',label:'Has Free Trial',type:'boolean'}],
+      values:{plan:freePlan,trial:freeTrial},steps:[
+        {op:'setBoolean',fieldId:'plan',controlLabel:'Has Free Plan',target:'id=dynamic-plan'},
+        {op:'setBoolean',fieldId:'trial',controlLabel:'Has Free Trial',target:'id=dynamic-trial'},
+      ]};
+    assert.deepEqual(await verifyBooleanFields(driver,run),{verified:2,missing:0,available:true});
+  }
+});
+
+test('final AI Pulse boolean verification blocks completion when website state differs',async()=>{
+  const driver={stopCheck(){},async find(target){return{context:{tabId:1},result:{target}};},async evaluate(_context,payload){return{ok:true,checked:payload.controlLabel==='Has Free Plan'?false:true};}};
+  const run={fields:[{id:'plan',label:'Has Free Plan',type:'boolean'}],values:{plan:true},steps:[{op:'setBoolean',fieldId:'plan',controlLabel:'Has Free Plan',target:'id=dynamic-plan'}]};
+  await assert.rejects(verifyBooleanFields(driver,run,{timeout:5}),{code:'VALUE_REJECTED'});
 });
 
 test('FindASaaS verifies the exact category chip and does not toggle an already selected category',async()=>{

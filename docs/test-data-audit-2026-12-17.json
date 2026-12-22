@@ -1,0 +1,116 @@
+{
+  "generatedAt": "2026-12-17T18:59:52.730Z",
+  "mode": "dry-run",
+  "backup": null,
+  "policy": {
+    "hosts": [
+      "localhost",
+      "127.0.0.1",
+      "::1",
+      "*.test",
+      "*.example"
+    ],
+    "exampleCom": "removed only for exact recording metadata match; no product name or generic test/demo text matching",
+    "sharedSources": "preserved whenever any non-fixture recording references them",
+    "products": "removed only for reserved fixture website hosts and no submission history",
+    "jobs": "removed only when their recording is a confirmed fixture",
+    "batches": "removed only when every entry references confirmed fixture recordings/jobs",
+    "accounts": "removed only when email domain is a reserved fixture host"
+  },
+  "before": {
+    "postgres": {
+      "products": 4,
+      "jobs": 12,
+      "batches": 7,
+      "accounts": 2,
+      "recordings": 23,
+      "snapshotRecordings": 23,
+      "steps": 702,
+      "sources": 16,
+      "scenarios": 0,
+      "runs": 81,
+      "revisions": 25,
+      "savedValues": 135
+    },
+    "legacyJson": {
+      "products": 0,
+      "recordings": 23,
+      "steps": 701,
+      "sources": 16,
+      "runs": 77,
+      "scenarios": 0
+    },
+    "sqlite": {
+      "products": 17,
+      "jobs": 5,
+      "batches": 1,
+      "entries": 6
+    }
+  },
+  "candidates": {
+    "postgres": {
+      "recordings": [],
+      "jobs": [],
+      "batches": [],
+      "products": [],
+      "accounts": [],
+      "scenarios": [],
+      "runs": [],
+      "exclusiveSources": []
+    },
+    "legacyJson": {
+      "recordings": [],
+      "runs": [],
+      "exclusiveSources": []
+    },
+    "sqlite": {
+      "jobs": [],
+      "batches": [],
+      "products": []
+    }
+  },
+  "ambiguous": {
+    "postgresProducts": [],
+    "postgresWorkflowBatches": [
+      {
+        "id": "64754509-3204-4852-8397-2a87bd47814f",
+        "entries": 13
+      },
+      {
+        "id": "ec5c0694-6eee-472b-9919-ee73b93c917f",
+        "entries": 1
+      },
+      {
+        "id": "76510199-2a25-44cc-b118-3f4e02d5c29d",
+        "entries": 1
+      },
+      {
+        "id": "118331c9-dd9e-4a1a-a5e6-3c187dc83f6e",
+        "entries": 1
+      },
+      {
+        "id": "9796d1b5-a7ad-443c-bad1-8f53a24d0823",
+        "entries": 1
+      },
+      {
+        "id": "17390229-0a76-4aca-a3fd-3b0e16e95078",
+        "entries": 1
+      },
+      {
+        "id": "52708c84-2688-40ca-91a8-248340ff5300",
+        "entries": 6
+      }
+    ],
+    "postgresNonFixtureRecordingsMissingFromSnapshot": [],
+    "sqliteProducts": []
+  },
+  "protected": {
+    "noonLaunch": {
+      "id": "recipe_2e8f6f57-3cc1-4a45-8dcf-b22b1ba39da6",
+      "steps": 27,
+      "checksum": "8fd26cc44b8d8e8dc46e3beba064d8e4785dda5a60104d87bfc8f4d208626013"
+    },
+    "sharedRecordingSources": [],
+    "productHistoryPreserved": 2
+  }
+}

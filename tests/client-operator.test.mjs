@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createApp} from '../server/app.mjs';
 import {normalizeSignin,temporaryCredentials} from '../server/signin.mjs';
 import {importData} from '../scripts/import-data.mjs';
+import {createCredentialRequest,openCredentialEnvelope} from '../extension/src/auth/credential-transport.js';
 
 async function start(t,directory) {
   const owned=!directory;
@@ -53,12 +54,12 @@ test('clients receive only product fields and run progress; source management re
   const runner=(await app.api(`/api/runs/${run.id}`,{role:'runner'})).data;
   assert.equal(runner.steps.length,4);assert.equal(runner.steps[2].value,'Free');
   const saved=(await app.api(`/api/recordings/${recipe.id}`)).data;
-  assert.equal(saved.savedValues[recipe.fields[0].id],'Client product');assert.ok(saved.valuesSavedAt);
+  assert.equal(saved.savedValues[recipe.fields[0].id],undefined,'run inputs do not overwrite saved recording values');assert.equal(saved.valuesSavedAt,null);
   const operator=(await app.api(`/api/recordings/${recipe.id}`,{role:'operator'})).data;
   assert.equal(operator.source,basic);assert.equal(operator.steps.length,4);
 });
 
-test('sign-in metadata persists while passwords are one-use process memory and never run or recipe data',async t=>{
+test('sign-in metadata is snapshotted on a run while passwords are one-use process memory',async t=>{
   const app=await start(t),recipe=await app.importRecipe(basic);
   const signin={alreadyLoggedIn:false,method:'email-password',email:'client@example.com'};
   const values={[recipe.fields[0].id]:'Product'};
@@ -70,15 +71,15 @@ test('sign-in metadata persists while passwords are one-use process memory and n
   const stored=await app.api(`/api/runs/${id}/credentials`,{method:'POST',body:{password}});
   assert.equal(stored.status,200);assert.equal(stored.data.expiresInSeconds,600);
   assert.equal(stored.data.password,undefined);
-  assert.equal((await app.api(`/api/runs/${id}/credentials`)).status,401);
-  assert.equal((await app.api(`/api/runs/${id}/credentials`,{role:'operator'})).status,401);
-  const consumed=await app.api(`/api/runs/${id}/credentials`,{role:'runner'});
-  assert.equal(consumed.status,200);assert.equal(consumed.data.password,password);
-  assert.equal((await app.api(`/api/runs/${id}/credentials`,{role:'runner'})).status,404);
+  assert.equal((await app.api(`/api/runs/${id}/credentials`)).status,404,'credentials have no read endpoint');
+  const request=await createCredentialRequest();
+  const consumed=await app.api(`/api/runs/${id}/credentials/consume`,{method:'POST',role:'runner',body:{publicKey:request.publicKey}});
+  assert.equal(consumed.status,200);assert.equal(await openCredentialEnvelope(consumed.data,request.privateKey),password);
+  assert.equal((await app.api(`/api/runs/${id}/credentials/consume`,{method:'POST',role:'runner',body:{publicKey:request.publicKey}})).status,404);
   const run=(await app.api(`/api/runs/${id}`,{role:'runner'})).data;
   assert.deepEqual(run.signin,signin);assert.equal(JSON.stringify(run).includes(password),false);
   const product=(await app.api(`/api/recordings/${recipe.id}`)).data;
-  assert.deepEqual(product.signinPreferences,signin);assert.equal(JSON.stringify(product).includes(password),false);
+  assert.equal(product.signinPreferences,null,'run sign-in metadata does not mutate the recording');assert.equal(JSON.stringify(product).includes(password),false);
   await app.api(`/api/runs/${id}/events`,{method:'POST',role:'runner',body:{eventId:'signin-metadata-only',kind:'info',message:'Sign-in completed.',details:{password,secret:password,handledBy:'email-password'}}});
   assert.equal((await readFile(join(app.directory,'store.json'),'utf8')).includes(password),false);
 });
@@ -98,7 +99,7 @@ test('Google and existing sessions do not accept a password; temporary credentia
   assert.throws(()=>normalizeSignin({alreadyLoggedIn:true,method:'arbitrary'}));
 });
 
-test('v1.0 migration restores each recorded choice, preserves client text/source and stops stale run snapshots',async t=>{
+test('opening an existing recording store preserves its snapshots and run history',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'launchhub-migrate-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const app=await start(t,directory);
@@ -124,23 +125,18 @@ uiv.page.click('id=pricing-section');`;
     }
   });
   await app.close();
+  const before=await readFile(join(directory,'store.json'),'utf8');
   const updated=await start(t,directory);
-  const migrated=(await updated.api(`/api/recordings/${recipe.id}`,{role:'operator'})).data;
-  assert.equal(migrated.source,source);assert.equal(migrated.compilerVersion,2);
-  assert.deepEqual(migrated.steps.map(s=>s.id),originalIds);
-  assert.deepEqual(migrated.steps.filter(s=>s.op==='select').map(s=>[s.value,s.fieldId]),[['Free',undefined],['Freemium',undefined]]);
-  assert.deepEqual(migrated.savedValues,{f001:'Saved client product',f003:'Saved client description'});
-  assert.equal(migrated.fields[0].label,'Product title');assert.equal(migrated.steps[5].target,'id=corrected-pricing-section');
+  assert.equal(await readFile(join(directory,'store.json'),'utf8'),before);
+  const reopened=(await updated.api(`/api/recordings/${recipe.id}`,{role:'operator'})).data;
+  assert.equal(reopened.source,source);assert.equal(reopened.compilerVersion,1);
+  assert.deepEqual(reopened.steps.map(s=>s.id),originalIds);
+  assert.deepEqual(reopened.steps.filter(s=>s.op==='select').map(s=>[s.value,s.fieldId]),[['Free','f002'],['Freemium','f002']]);
+  assert.deepEqual(reopened.savedValues,{f001:'Saved client product',f002:'Free',f003:'Saved client description'});
+  assert.equal(reopened.fields[0].label,'Product title');assert.equal(reopened.steps[5].target,'id=corrected-pricing-section');
   const stale=(await updated.api('/api/runs/old-active',{role:'operator'})).data;
-  assert.equal(stale.requiresRestart,true);assert.equal(stale.status,'paused');assert.equal(stale.cursor,5);
-  assert.equal(stale.steps[2].fieldId,'f002');
-  assert.equal((await updated.api('/api/runs/old-active/control',{method:'POST',body:{action:'resume'}})).status,409);
+  assert.equal(stale.requiresRestart,undefined);assert.equal(stale.status,'failed');assert.equal(stale.cursor,5);
   assert.equal((await updated.api('/api/runs/old-finished')).data.status,'completed');
-  const backup=JSON.parse(await readFile(join(directory,'store.before-v1.1.0.json'),'utf8'));
-  assert.equal(backup.recipes[recipe.id].compilerVersion,1);
-  const fresh=await updated.api('/api/runs',{method:'POST',role:'operator',body:{recipeId:recipe.id,values:{...migrated.savedValues,f002:'Should not override'}}});
-  assert.equal(fresh.status,201);assert.equal(fresh.data.run.steps[3].value,'Freemium');assert.equal(fresh.data.run.values.f002,undefined);
-  assert.equal((await updated.api('/api/runs/old-active/control',{method:'POST',body:{action:'cancel'}})).status,200);
 });
 
 test('progress reports 39 completed actions separately from the next action numbered 40',async t=>{

@@ -81,7 +81,7 @@ test('persists progress and files across restart without replaying an in-flight 
   const token=app.store.data.bridgeToken;await app.close();
   const again=await start(t,{dataDir:directory});assert.equal(again.store.data.bridgeToken,token);
   const restored=(await again.request(`/api/runs/${run.id}`)).data;
-  assert.equal(restored.status,'paused');assert.equal(restored.cursor,1);assert.equal(restored.activeStep.index,1);
+  assert.equal(restored.status,'paused');assert.equal(restored.pauseReason,'restart');assert.equal(restored.cursor,1);assert.equal(restored.activeStep.index,1);
   assert.equal((await again.event(run.id,1,'started')).status,409);
 });
 
@@ -109,6 +109,7 @@ test('unknown code blocks import, adding a second domain needs no code edits, co
   assert.equal((await app.request('/api/recordings',{source:`uiv.goto('https://example.com/');\nfetch('https://bad.example');`})).status,422);
   const results=await Promise.all(['one','two','three'].map(domain=>recipe(app,`uiv.goto('https://${domain}.example/submit');\nuiv.page.fill('id=title','sample');\nuiv.page.click('id=publish');`)));
   assert.equal(new Set(results.map(r=>r.origin)).size,3);
-  const state=(await app.request('/api/state')).data;assert.equal(state.recipes.length,3);
+  const state=(await app.request('/api/state')).data;assert.equal(state.recipes.length,0,'synthetic fixture hosts do not enter the available platform catalog');
+  assert.equal(Object.keys(app.store.data.recipes).length,3,'isolated recordings remain available to the test store');
   const disk=JSON.parse(await readFile(join(app.directory,'store.json'),'utf8'));assert.equal(Object.keys(disk.recipes).length,3);
 });

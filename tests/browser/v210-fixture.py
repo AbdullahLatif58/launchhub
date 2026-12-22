@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-source=(Path(__file__).resolve().parents[2]/'extension/src/dom.js').read_text().replace('export function pageTask','function pageTask',1)
+source=(Path(__file__).resolve().parents[2]/'extension/src/shared/dom.js').read_text().replace('export function pageTask','function pageTask',1)
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'],timeout=10000)
     page=browser.new_page()
@@ -21,13 +21,13 @@ with sync_playwright() as p:
         fixture('<form>'+html+'</form>','https://aipulse.fyi/submit')
         for free in (True,False):
             for trial in (True,False):
-                for target,wanted in [('aipulse=free-plan',free),('aipulse=free-trial',trial)]:
+                for target,wanted in [('boolean=Has Free Plan',free),('boolean=Has Free Trial',trial)]:
                     before=task('booleanState',target);assert before['ok'],(target,before,html)
                     if before['checked']!=wanted:page.evaluate('(target)=>window.task({mode:"element",target}).click()',target)
                     assert task('booleanState',target)=={'ok':True,'checked':wanted}
                 total+=1
         page.evaluate("document.querySelector('form').insertAdjacentHTML('beforeend','<label><input type=checkbox>Has Free Plan</label>')")
-        assert not task('booleanState','aipulse=free-plan')['ok']
+        assert not task('booleanState','boolean=Has Free Plan')['ok']
     for html in ['<a href="/dashboard/listings/new">+ New listing</a><button>Create listing</button>','<button>Create listing</button>']:
         fixture(html,'https://findasaas.com/dashboard')
         assert task('findasaasSession')['listingReady']

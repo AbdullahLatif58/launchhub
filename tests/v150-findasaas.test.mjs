@@ -4,9 +4,9 @@ import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createApp} from '../server/app.mjs';
-import {compileRecording} from '../shared/recording.js';
-import {configureFindASaaS} from '../server/site-updates.mjs';
-import {valueForStep} from '../extension/src/browser.js';
+import {compileRecording} from '../server/src/shared/recording.js';
+import {configureFindASaaS} from '../server/platforms/adapters/site-updates.mjs';
+import {valueForStep} from '../extension/src/shared/browser.js';
 const source=await readFile(new URL('../recordings/archive/findasaas-dec15.uiv.txt',import.meta.url),'utf8');
 const compiled=()=>compileRecording(source).candidates[0];
 async function appFor(t,seed=true){

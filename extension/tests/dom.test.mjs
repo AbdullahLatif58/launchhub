@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pageTask} from '../src/dom.js';
+import {pageTask} from '../src/shared/dom.js';
 
 // Minimal DOM mocks exercise the packaged helper's data/event logic. These do
 // not substitute for running the extension against real browser fixtures.
@@ -14,7 +14,7 @@ function withDOM(body) {
     get checked(){return this._checked;} set checked(v){this._checked=v;}
     get files(){return this._files;} set files(v){this._files=v;}
     getAttribute(n){return this[n]??null;} getBoundingClientRect(){return{x:0,y:0,width:100,height:30};}
-    scrollIntoView(){focused=this;} focus(){focused=this;} select(){} contains(n){return n===this;}
+    scrollIntoView(){focused=this;} focus(){focused=this;} select(){} contains(n){for(let node=n;node;node=node.parentElement)if(node===this)return true;return false;}
     dispatchEvent(event){this.events.push(event.type);this.onEvent?.(event);return true;}
     click(){this.clicks=(this.clicks||0)+1;}
     closest(q){return q==='form'?this.form||null:q==='select'?this.parentSelect||null:q==='[role="option"]'&&this.role==='option'?this:null;}
@@ -28,8 +28,8 @@ function withDOM(body) {
   const document={
     readyState:'complete',title:'Test form',body:{innerText:'Product form'},
     get activeElement(){return focused;},
-    querySelectorAll(q){if(['*','[id]','[name]'].includes(q))return nodes;if(q==='input[type="password"]')return nodes.filter(n=>n.type==='password');if(q.startsWith('#'))return nodes.filter(n=>n.id===q.slice(1));return[];},
-    querySelector(q){return this.querySelectorAll(q)[0]||null;},
+    querySelectorAll(q){if(['*','[id]','[name]'].includes(q))return nodes;if(q==='input[type="password"]')return nodes.filter(n=>n.type==='password');if(q==='label')return nodes.filter(n=>n.tagName==='LABEL');if(q==='input[type="checkbox"],[role="checkbox"],[role="switch"],button[aria-checked],button[aria-pressed],button[data-state="checked"],button[data-state="unchecked"]')return nodes.filter(n=>n.type==='checkbox'||['checkbox','switch'].includes(n.role)||n.tagName==='BUTTON'&&(n['aria-checked']!==undefined||n['aria-pressed']!==undefined||['checked','unchecked'].includes(n['data-state'])));if(q.startsWith('#'))return nodes.filter(n=>n.id===q.slice(1));return[];},
+    querySelector(q){return this.querySelectorAll(q)[0]||null;},getElementById(id){return nodes.find(n=>n.id===id)||null;},
     elementFromPoint(){return focused||nodes[0];},
     evaluate(q){const found=nodes.filter(n=>q===`//*[@id="${n.id}"]`);return{snapshotLength:found.length,snapshotItem:i=>found[i]};}
   };
@@ -46,6 +46,11 @@ test('ID and name locators find the exact element without executing the locator'
   assert.equal(pageTask({mode:'resolve',target:'name=name',scroll:true}).found,true);
   assert.equal(pageTask({mode:'resolve',target:'id=missing'}).found,false);
   assert.equal(name._value,'');
+}));
+
+test('TinyLaunch maker handle can be read to resume a manually completed onboarding step',()=>withDOM(({Input})=>{
+  const handle=new Input('handle');handle.value='existing-maker';
+  assert.deepEqual(pageTask({mode:'readValue',target:'id=handle'}),{ok:true,value:'existing-maker'});
 }));
 
 test('a text fill uses the native value setter and dispatches input then change',()=>withDOM(({Input})=>{
@@ -121,6 +126,60 @@ test('checkbox values become a checked state instead of writing an input value',
   assert.equal(pageTask({mode:'fill',target:'id=terms',value:false}).checked,false);
 }));
 
+test('semantic boolean labels resolve native checkboxes with changing IDs in both states',()=>withDOM(({Input,nodes})=>{
+  const checkbox=new Input('runtime-generated-id','checkbox'),label=new Input('semantic-label');
+  label.tagName='LABEL';label.textContent=label.innerText='Has Free Plan';label.control=checkbox;checkbox.labels=[label];nodes.push(label);
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Plan',controlLabel:'Has Free Plan'}),{ok:true,checked:false});
+  assert.equal(pageTask({mode:'element',target:'boolean=Has Free Plan'}),label);
+  checkbox.checked=true;
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Plan'}),{ok:true,checked:true});
+}));
+
+test('semantic boolean labels read ARIA switches, toggle buttons, and a hidden native mirror',()=>withDOM(({Input,nodes})=>{
+  const roleSwitch=new Input('switch-id');roleSwitch.role='switch';roleSwitch['aria-checked']='false';roleSwitch.textContent=roleSwitch.innerText='Has Free Trial';
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Trial'}),{ok:true,checked:false});
+  roleSwitch['aria-checked']='true';assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Trial'}),{ok:true,checked:true});
+  nodes.splice(nodes.indexOf(roleSwitch),1);
+  const toggle=new Input('button-id');toggle.tagName='BUTTON';toggle['aria-pressed']='true';toggle.textContent=toggle.innerText='Has Free Trial';
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Trial'}),{ok:true,checked:true});
+  nodes.splice(nodes.indexOf(toggle),1);
+  const hidden=new Input('hidden-dynamic-id','checkbox'),visible=new Input('visible-switch');
+  hidden.getBoundingClientRect=()=>({x:0,y:0,width:1,height:1});
+  visible.role='switch';visible['aria-checked']='false';
+  const row=new Input('row');row.tagName='DIV';row.textContent='Has Free Trial';hidden.parentElement=visible.parentElement=row;
+  nodes.push(row);
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Trial'}),{ok:true,checked:false});
+  assert.equal(pageTask({mode:'element',target:'boolean=Has Free Trial'}),visible);
+}));
+
+test('semantic boolean lookup fails closed for a missing or ambiguous label',()=>withDOM(({Input})=>{
+  assert.equal(pageTask({mode:'booleanState',target:'boolean=Has Free Plan'}).ok,false);
+  const a=new Input('a','checkbox'),b=new Input('b','checkbox');
+  for(const control of [a,b]){const label=new Input('label-'+control.id);label.tagName='LABEL';label.textContent='Has Free Plan';label.control=control;control.labels=[label];}
+  assert.equal(pageTask({mode:'booleanState',target:'boolean=Has Free Plan'}).ok,false);
+}));
+
+test('AI Pulse boolean locators are fallback-only and resolve one verified checkbox',()=>withDOM(({Input,nodes})=>{
+  const plan=new Input('_R_linpflb_-form-item','checkbox');
+  const trial=new Input('_R_15inpflb_-form-item','checkbox');
+  let planClicks=0;plan.click=()=>{planClicks++;plan.checked=!plan.checked;};
+  trial.checked=true;
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Plan',controlLabel:'Has Free Plan',fallbackTargets:[
+    'id=_R_linpflb_-form-item','xpath=//*[@id="_R_linpflb_-form-item"]',
+  ]}),{ok:true,checked:false});
+  assert.equal(pageTask({mode:'resolve',target:'boolean=Has Free Plan',fallbackTargets:[
+    'id=_R_linpflb_-form-item','xpath=//*[@id="_R_linpflb_-form-item"]',
+  ]}).matches,1);
+  pageTask({mode:'element',target:'boolean=Has Free Plan',fallbackTargets:[
+    'id=_R_linpflb_-form-item','xpath=//*[@id="_R_linpflb_-form-item"]',
+  ]}).click();
+  assert.equal(plan.checked,true,'the first locator wins; the equivalent XPath is not clicked separately');assert.equal(planClicks,1);
+  assert.equal(trial.checked,true,'the other checkbox is untouched');
+  assert.deepEqual(pageTask({mode:'booleanState',target:'boolean=Has Free Trial',controlLabel:'Has Free Trial',fallbackTargets:[
+    'id=_R_15inpflb_-form-item','xpath=//*[@id="_R_15inpflb_-form-item"]',
+  ]}),{ok:true,checked:true});
+}));
+
 test('fakepath text is rejected by a file input',()=>withDOM(({Input})=>{
   new Input('logo','file');
   assert.equal(pageTask({mode:'fill',target:'id=logo',value:'C:\\fakepath\\old.png'}).ok,false);
@@ -133,6 +192,11 @@ test('upload constructs real File bytes and assigns a FileList',()=>withDOM(({In
   assert.equal(el.files[0] instanceof File,true);assert.equal(el.files[0].size,5);assert.equal(el.files[0].name,'actual.txt');
   assert.deepEqual(el.events,['input','change']);
   assert.equal(pageTask({mode:'verifyFiles',target:'id=logo',files:[{name:'actual.txt',size:5}]}).ok,true);
+}));
+
+test('upload rejects malformed Base64 before constructing a File',()=>withDOM(({Input})=>{
+  new Input('logo','file');
+  assert.equal(pageTask({mode:'upload',target:'id=logo',files:[{name:'bad.txt',type:'text/plain',data:'AQ='}]}).ok,false);
 }));
 
 test('empty upload explicitly clears previously assigned files',()=>withDOM(({Input})=>{
@@ -154,6 +218,28 @@ test('known website receipt distinguishes email verification from publication',(
   assert.equal(receipt.receiptType,'email_verification');
   document.body.innerText='Welcome to a form with no confirmation.';
   assert.equal(pageTask({mode:'receipt'}).found,false);
+}));
+
+test('FindASaaS session detection distinguishes its dashboard, login page, and uncertain page states',()=>withDOM(({document})=>{
+  const priorQuery=document.querySelectorAll.bind(document),controls=[];
+  document.querySelectorAll=selector=>{
+    if(selector==='a,button,[role="button"],[role="link"],[role="menuitem"]'||selector==='a,button,[role="button"],[role="link"]')return controls;
+    if(selector==='header a,header button,header [role="button"],nav a,nav button,nav [role="button"]')return controls;
+    return priorQuery(selector);
+  };
+  const setUrl=value=>{const url=new URL(value);globalThis.location={href:url.href,origin:url.origin,hostname:url.hostname,pathname:url.pathname};};
+  const makeControl=(label,href)=>({tagName:href?'A':'BUTTON',textContent:label,innerText:label,isConnected:true,disabled:false,
+    getAttribute(name){return name==='href'?href:null;},getBoundingClientRect(){return{x:0,y:0,width:80,height:20};},closest(){return null;},querySelector(){return null;}});
+  setUrl('https://findasaas.com/dashboard');
+  controls.push(makeControl('New listing','/dashboard/listings/new'));
+  assert.equal(pageTask({mode:'authPageReady'}).ready,true);
+  assert.equal(pageTask({mode:'authSessionState'}).status,'authenticated');
+  controls.splice(0,controls.length,makeControl('Sign in'));
+  setUrl('https://findasaas.com/login');
+  assert.equal(pageTask({mode:'authSessionState'}).status,'logged-out');
+  controls.length=0;
+  setUrl('https://findasaas.com/');
+  assert.equal(pageTask({mode:'authSessionState'}).status,'uncertain');
 }));
 
 test('React Select probes require the exact matching group input and do not guess another menu',()=>withDOM(({Input,document})=>{

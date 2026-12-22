@@ -23,5 +23,3 @@ uiv.sleep(5000);
 uiv.page.click("xpath=//button[normalize-space(.)='Launch for free']");
 
 uiv.sleep(5000);
-
-uiv.page.click('xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button');

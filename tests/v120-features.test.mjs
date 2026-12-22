@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {compileRecording} from '../shared/recording.js';
+import {compileRecording} from '../server/src/shared/recording.js';
 import {createApp} from '../server/app.mjs';
-import {expandRecordedRepeats} from '../server/repeaters.mjs';
-import {valueForStep} from '../extension/src/browser.js';
+import {expandRecordedRepeats} from '../server/recordings/repeaters.mjs';
+import {valueForStep} from '../extension/src/shared/browser.js';
 
 async function appFor(t,{seed=false}={}){
   const dir=await mkdtemp(join(tmpdir(),'launchhub-v120-'));
@@ -37,9 +37,9 @@ test('the exact supplied new-site recording produces FindASaaS and AI Pulse with
 test('platform catalog contains the added workflows and preserves the recorded attempts',async t=>{
   const app=await appFor(t,{seed:true});
   const state=(await app.req('/api/state')).data;
-  assert.equal(state.recipes.length,19);
-  assert.equal(new Set(state.recipes.map(r=>new URL(r.origin).hostname.replace(/^www\./,''))).size,15);
-  assert.equal(Object.keys(app.store.data.sources).length,15);
+  assert.equal(state.recipes.length,18);
+  assert.equal(new Set(state.recipes.map(r=>new URL(r.origin).hostname.replace(/^www\./,''))).size,14);
+  assert.equal(Object.keys(app.store.data.sources).length,14);
   assert.ok(state.recipes.every(r=>!('source'in r)&&!('steps'in r)));
 });
 

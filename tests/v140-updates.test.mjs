@@ -4,8 +4,8 @@ import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createApp} from '../server/app.mjs';
-import {compileRecording} from '../shared/recording.js';
-import {valueForStep} from '../extension/src/browser.js';
+import {compileRecording} from '../server/src/shared/recording.js';
+import {valueForStep} from '../extension/src/shared/browser.js';
 async function appFor(t) {
   const directory=await mkdtemp(join(tmpdir(),'lh-v140-'));
   const app=await createApp({dataDir:directory});

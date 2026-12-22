@@ -1,6 +1,6 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-source=(Path(__file__).resolve().parents[2]/'extension/src/dom.js').read_text().replace('export function pageTask','function pageTask',1)
+source=(Path(__file__).resolve().parents[2]/'extension/src/shared/dom.js').read_text().replace('export function pageTask','function pageTask',1)
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'],timeout=10000)
     page=browser.new_page()

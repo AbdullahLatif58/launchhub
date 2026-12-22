@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {compileRecording} from '../shared/recording.js';
-import {configureCurateclick,patchCurateclick} from '../server/sites/curateclick.mjs';
-import {configureFindASaaS,patchFindasaas} from '../server/sites/findasaas.mjs';
+import {compileRecording} from '../server/src/shared/recording.js';
+import {configureCurateclick,patchCurateclick} from '../server/platforms/adapters/sites/curateclick.mjs';
+import {configureFindASaaS,patchFindasaas} from '../server/platforms/adapters/sites/findasaas.mjs';
 import {mapProduct} from '../server/workspace/fields.mjs';
-import {BrowserDriver,valueForStep} from '../extension/src/browser.js';
+import {BrowserDriver,valueForStep} from '../extension/src/shared/browser.js';
 async function recipe(name){return compileRecording(await readFile(new URL(`../recordings/${name}.uiv.txt`,import.meta.url),'utf8')).candidates[0];}
 test('CurateClick uses separate summary and description, exact dropdown and non-destructive upgrade',async()=>{
  const r=await recipe('curateclick');configureCurateclick(r);const original=r.steps.map(s=>s.original);const old=r.fields.find(f=>f.productKey==='description');r.savedValues={[old.id]:'Old full description'};assert.ok(patchCurateclick(r));assert.equal(patchCurateclick(r),false);

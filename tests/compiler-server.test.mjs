@@ -43,7 +43,7 @@ test('server seeds exact immutable source and every recorded attempt from the re
   const additionalHash = createHash('sha256').update(additionalSource).digest('hex');
   const state = await app.request('/api/state');
   assert.equal(state.status, 200);
-  assert.equal(state.data.recipes.length, 19);
+  assert.equal(state.data.recipes.length, 18);
   const allRecipes = await Promise.all(state.data.recipes.map(async summary => (await app.request(`/api/recordings/${summary.id}`)).data));
   const recipes = allRecipes.filter(recipe => recipe.sourceHash === hash);
   assert.equal(recipes.reduce((sum, recipe) => sum + recipe.steps.length, 0), 214);
@@ -75,7 +75,7 @@ test('server seeds exact immutable source and every recorded attempt from the re
   assert.equal(app.store.data.sources[archivedFind.sourceId].source,newSource);
   assert.deepEqual(archivedFind.steps.filter(step=>step.op==='switchTab').map(step=>step.tabIndex),[-1]);
   for(const recipe of added){assert.equal(recipe.source,newSource);assert.deepEqual(recipe.savedValues,{});}
-  assert.equal(Object.keys(app.store.data.sources).length, 15);
+  assert.equal(Object.keys(app.store.data.sources).length, 14);
   const alternative = additional.find(recipe => recipe.origin === 'https://alternativeto.net');
   assert.equal(alternative.fields.length, 7);
   assert.deepEqual(alternative.steps.filter(step => step.op === 'switchTab').map(step => step.tabIndex), [1, 0]);
@@ -132,13 +132,14 @@ test('adding a new recording does not inherit the previous recording’s supplie
   const [first] = await app.save("uiv.goto('https://first.example/');\nuiv.page.fill('id=name','First sample');");
   const [second] = await app.save("uiv.goto('https://second.example/');\nuiv.page.fill('id=name','Second sample');");
   assert.equal(first.fields[0].id, second.fields[0].id);
+  const firstSavedValue=first.savedValues.f001,secondSavedValue=second.savedValues.f001;
   const a = await app.request('/api/runs', { recipeId: first.id, values: { f001: 'First user data' } });
   const b = await app.request('/api/runs', { recipeId: second.id, values: { f001: 'Second user data' } });
   assert.equal(a.status, 201);
   assert.equal(b.status, 201);
   assert.equal((await app.request(`/api/runs/${a.data.run.id}`)).data.values.f001, 'First user data');
-  assert.equal((await app.request(`/api/recordings/${first.id}`)).data.savedValues.f001, 'First user data');
-  assert.equal((await app.request(`/api/recordings/${second.id}`)).data.savedValues.f001, 'Second user data');
+  assert.equal((await app.request(`/api/recordings/${first.id}`)).data.savedValues.f001, firstSavedValue);
+  assert.equal((await app.request(`/api/recordings/${second.id}`)).data.savedValues.f001, secondSavedValue);
 });
 
 test('a partially supported recording never creates a partial saved recipe or source', async t => {

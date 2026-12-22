@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
   recipe_id TEXT NOT NULL, recipe_revision INTEGER NOT NULL, recipe_name TEXT NOT NULL,
   payload TEXT NOT NULL CHECK(json_valid(payload)),
-  status TEXT NOT NULL CHECK(status IN ('queued','dispatching','active','finished','cancelled','attention')),
+  status TEXT NOT NULL CHECK(status IN ('queued','dispatching','active','finished','skipped','cancelled','attention')),
   run_id TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, error TEXT,
   UNIQUE(campaign_id, product_id, recipe_id)
 );

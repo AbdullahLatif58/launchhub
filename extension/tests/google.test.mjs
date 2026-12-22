@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {googleTask} from '../src/google.js';
-import {BrowserDriver} from '../src/browser.js';
+import {googleTask} from '../src/shared/google.js';
+import {BrowserDriver} from '../src/shared/browser.js';
 import {normalizeSignin} from '../../server/signin.mjs';
 
 const requested='client@example.com', siteOrigin='https://example.test';
@@ -67,6 +67,12 @@ test('new-site Continue uses the verified unique confirmation button',()=>{
 });
 test('basic sign-in Continue can use the explicit button label when the XPath changes',()=>{
   fixture({...confirmation,recordedButton:null,url:'https://accounts.google.com/o/oauth2/consent'},()=>assert.equal(googleTask(defaultArgs).kind,'continue'));
+});
+test('verified basic Google sign-in proceeds when the consent screen has no Continue action',()=>{
+  fixture({...confirmation,buttons:[],recordedButton:null},()=>{
+    assert.deepEqual(googleTask(defaultArgs),{kind:'continue-absent'});
+    assert.equal(googleTask({...defaultArgs,mode:'element',expectedKind:'continue-absent'}),null);
+  });
 });
 test('Continue is blocked for wrong account/site, expanded scope, missing basic evidence or ambiguous buttons',()=>{
   for(const override of [{body:basicBody.replace(requested,'other@example.com')},{body:basicBody.replace('example.test','unrelated.test')},{body:basicBody.replace('example.test','example.test.evil.test')},{body:basicBody+' Access your Google Drive.'},{checkboxes:[element()]},{body:'Sign in to example.test '+requested,url:'https://accounts.google.com/o/oauth2/consent'},{url:'https://accounts.google.com/o/oauth2/consent?scope=openid%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly'},{buttons:[continueButton,element({text:'Continue'})]}])

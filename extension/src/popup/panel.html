@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LaunchHub</title><link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header><div class="logo">L</div><div><h1>LaunchHub</h1><p>Submission runner</p></div><div id="account-view" hidden><span id="account-name" class="account-name"></span><span id="account-email" class="account-email"></span><button id="logout" class="logout">Log out</button></div><span id="connection" class="pill">Connecting</span></header>
+  <main>
+    <div id="notice" class="notice" hidden role="status"></div>
+    <section id="auth-view" hidden>
+      <div class="section-title"><h2>Sign in to LaunchHub</h2></div>
+      <p class="meta">Use the same account as your dashboard. Your password is never saved by the extension.</p>
+      <form id="login-form" class="login-form">
+        <label>Email<input id="email" type="email" name="email" autocomplete="username" required maxlength="320"></label>
+        <label>Password<input id="password" type="password" name="password" autocomplete="current-password" required maxlength="1024"></label>
+        <button id="login-submit" class="primary" type="submit">Login</button>
+      </form>
+      <button id="create-account" class="create-account" type="button">Create account</button>
+    </section>
+    <div id="workspace-view" hidden>
+    <section id="submit-section">
+      <div class="section-title"><h2>Run a submission</h2><span id="submit-state" class="state">Choose details</span></div>
+      <label class="form-label">Saved product<select id="product-select" class="select-control"><option value="">Loading products…</option></select></label>
+      <div class="form-label platform-picker">
+        <label for="platform-search">Platforms</label>
+        <input id="platform-search" type="search" class="select-control" placeholder="Search platforms" autocomplete="off">
+        <div class="platform-picker-actions"><button id="select-all-platforms" type="button">Select All</button><span id="platform-count" class="meta">0 selected</span></div>
+        <div id="platform-options" class="platform-options" role="group" aria-label="Available platforms"></div>
+      </div>
+      <label id="google-row" class="form-label" hidden>Google account<select id="google-select" class="select-control"><option value="">Choose an account</option></select></label>
+      <div id="overrides"></div>
+      <div id="validation" class="validation" hidden></div>
+      <div class="controls"><button id="validate-submit">Validate</button><button id="run-submit" class="primary" disabled>Run Selected Platforms</button></div>
+    </section>
+    <section>
+      <div class="section-title"><h2>Current execution</h2><span id="run-status" class="state">Idle</span></div>
+      <h3 id="platform">No active submission</h3>
+      <p id="step" class="meta">The queue is waiting for a job.</p>
+      <progress id="progress" value="0" max="1"></progress>
+      <p id="run-error" class="error" hidden></p>
+      <div id="run-controls" class="controls"></div>
+    </section>
+    <section>
+      <div class="section-title"><h2>Submission queue</h2><span id="queue-status" class="state">Paused</span></div>
+      <p id="queue-summary" class="meta">Loading queue status…</p>
+      <div id="attention"></div>
+      <div id="queue-jobs" class="queue-jobs"></div>
+      <div class="controls links"><button id="dashboard" class="primary">Open LaunchHub</button><button id="queue">Open Submission Queue</button></div>
+    </section>
+    <section><div class="section-title"><h2>Recent submissions</h2></div><div id="recent-runs" class="recent-runs"><p class="meta">No submissions yet.</p></div></section>
+    </div>
+    <footer id="version"></footer>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

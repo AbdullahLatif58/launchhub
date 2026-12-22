@@ -4,8 +4,10 @@
     "allowJs": true, "checkJs": false, "skipLibCheck": true, "strict": false,
     "noEmit": true, "esModuleInterop": true, "module": "esnext", "moduleResolution": "bundler",
     "resolveJsonModule": true, "isolatedModules": true, "jsx": "react-jsx", "incremental": true,
+    "baseUrl": ".",
+    "paths": {"@/*": ["./server/src/*"]},
     "plugins": [{"name":"next"}]
   },
-  "include": ["next-env.d.ts", "app/**/*.ts", "app/**/*.tsx", "components/**/*", "lib/**/*", "types/**/*.ts", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
+  "include": ["server/next-env.d.ts", "server/src/**/*.ts", "server/src/**/*.tsx", "server/src/config/**/*.mjs", "server/src/types/**/*.ts", "server/.next/types/**/*.ts", "server/.next/dev/types/**/*.ts"],
   "exclude": ["node_modules", "extension", "legacy", "tests"]
 }
