@@ -7,6 +7,7 @@ import {useWorkspace} from '../shared/WorkspaceProvider';
 import type {PageResult,QueueJob} from '../../../types/workspace';
 import {Heading,Notice,Status} from '../shared/ui/Primitives';
 import Pagination from '../shared/ui/Pagination';
+import {SkipStepButton} from './SkipStepButton';
 
 type QueueState={status:'running'|'paused';effectiveStatus?:'running'|'paused'|'needs_attention'|'idle';counts:Record<string,number>};
 export default function QueuePage({campaignId=''}:{campaignId?:string}){
@@ -90,8 +91,8 @@ export default function QueuePage({campaignId=''}:{campaignId?:string}){
           <td className="p-4">{job.attemptCount}</td>
           <td className="p-4"><div className="flex flex-wrap gap-2">
             {job.status==='queued'&&<><button className="btn" disabled={busy} onClick={()=>action(job.id,'skip-platform')}>Skip Platform</button><button className="btn" disabled={busy} onClick={()=>action(job.id,'cancel')}>Cancel</button></>}
-            {running&&<>{job.runId&&<button className="btn" disabled={busy} onClick={()=>runAction(job,'pause')}>Pause</button>}<button className="btn" disabled={busy} onClick={()=>action(job.id,'skip-platform')}>Skip Platform</button><button className="btn" disabled={busy} onClick={()=>action(job.id,'cancel')}>Cancel</button></>}
-            {needsAttention&&<>{job.runId&&<><button className="btn" disabled={busy||!run} title="Review the website before retrying the current step." onClick={()=>runAction(job,'resume','retry')}>Retry Step</button>{run?.canSkip&&<button className="btn" disabled={busy} onClick={()=>runAction(job,'resume','skip')}>Skip Step</button>}<button className="btn btn-primary" disabled={busy||Boolean(run?.activeStep)} title={run?.activeStep?'Retry or skip the interrupted step before resuming.':''} onClick={()=>runAction(job,'resume')}>Resume</button></>}<button className="btn" disabled={busy} onClick={()=>action(job.id,'skip-platform')}>Skip Platform</button><button className="btn" disabled={busy} onClick={()=>action(job.id,'cancel')}>Cancel</button></>}
+            {running&&<>{job.runId&&<><button className="btn" disabled={busy} onClick={()=>runAction(job,'pause')}>Pause</button>{run?.canSkip&&<SkipStepButton disabled={busy} onSkip={()=>runAction(job,'resume','skip')}/>}</>}<button className="btn" disabled={busy} onClick={()=>action(job.id,'skip-platform')}>Skip Platform</button><button className="btn" disabled={busy} onClick={()=>action(job.id,'cancel')}>Cancel</button></>}
+            {needsAttention&&<>{job.runId&&<><button className="btn" disabled={busy||!run} title="Review the website before retrying the current step." onClick={()=>runAction(job,'resume','retry')}>Retry Step</button>{run?.canSkip&&<SkipStepButton disabled={busy} onSkip={()=>runAction(job,'resume','skip')}/>}<button className="btn btn-primary" disabled={busy||Boolean(run?.activeStep)} title={run?.activeStep?'Retry or skip the interrupted step before resuming.':''} onClick={()=>runAction(job,'resume')}>Resume</button></>}<button className="btn" disabled={busy} onClick={()=>action(job.id,'skip-platform')}>Skip Platform</button><button className="btn" disabled={busy} onClick={()=>action(job.id,'cancel')}>Cancel</button></>}
             {job.runId&&(running||needsAttention)&&<button className="btn" disabled={busy} onClick={async()=>{setBusy(true);setError('');try{await ws.command('FOCUS_RUN',{runId:job.runId});}catch(e){setError((e as Error).message||'Chrome could not open the website tab. Check the extension connection and try again.');}finally{setBusy(false)}}}>Open Website</button>}
             {job.runId&&<Link className="btn" href={'/runs/'+encodeURIComponent(job.runId)}>View run</Link>}
           </div></td>

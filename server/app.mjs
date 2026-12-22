@@ -35,6 +35,7 @@ import {configureShipgrowth,patchShipgrowthAuth} from './platforms/adapters/site
 import {patchFindasaas,patchFindasaasSubmission} from './platforms/adapters/sites/findasaas.mjs';
 
 import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflow,stripBetterLaunchOriginalSubmit} from './platforms/adapters/sites/submission-platforms.mjs';
+import {fixBetterLaunchFinalAction,fixDirectreeSharedGoogleAuth,fixFindasaasAuthRecovery,configureCurateclickFreeSlots} from './platforms/adapters/sites/targeted-workflow-fixes.mjs';
 
 export const VERSION = '2.1.0';
 const COMPILER_VERSION = 2;
@@ -57,7 +58,7 @@ function cleanDetails(details) {
   if (!object(details)) return undefined;
   // Restrict diagnostic payloads; never echo supplied form values, tokens or file bytes.
   const result = {};
-  for (const key of ['reason','target','operation','evidence','title','note','selector','result','fileCount','handledBy','pending','sourceLine','op','manual','authSkipped','valueVerified','uncertain','dispatched','uploadAssigned','uploadPersistenceVerified','inputReplaced','code','targetLabel','transport','nextTarget','automaticResume','tabIndex','selectedRecordedTab','lastSelectionTarget','lastSelectionLabel','lastSelectionVerified','nativePickerClosed','selectionVerified','recordedOption','selectionObserved','optionMenuClosed','completedCount','failedStepNumber','screenshot','confirmationText','receiptType','firstSaveRejected','outcome','requiredAction','googleEmail']) {
+  for (const key of ['reason','target','operation','evidence','title','note','selector','result','fileCount','handledBy','pending','sourceLine','op','manual','authSkipped','authSkippedVerified','authStepId','valueVerified','uncertain','dispatched','uploadAssigned','uploadPersistenceVerified','inputReplaced','code','targetLabel','transport','nextTarget','automaticResume','tabIndex','selectedRecordedTab','lastSelectionTarget','lastSelectionLabel','lastSelectionVerified','nativePickerClosed','selectionVerified','recordedOption','selectionObserved','optionMenuClosed','completedCount','failedStepNumber','screenshot','confirmationText','receiptType','firstSaveRejected','outcome','requiredAction','googleEmail','logoPreviewVerified','confirmationDialogReady','logoApplied','logoValidationClear','logoChecklistChecked','confirmationVerified','alreadyApplied','alreadyPending','requestedWhileActive','mayHavePartiallyCompleted']) {
     const value = details[key];
     if (typeof value === 'string') result[key] = value.slice(0, key === 'screenshot' ? 2_000_000 : 4000);
     else if (typeof value === 'number' || typeof value === 'boolean') result[key] = value;
@@ -86,7 +87,7 @@ function getRecipe(data, id, includeArchived = false) {
 }
 function getRun(data, id) { const run = data.runs[id]; check(run,404,'Run not found.'); return run; }
 function recipeSummary(recipe) {
-  return { id:recipe.id, name:recipe.name, origin:recipe.origin, startUrl:recipe.startUrl, stepCount:recipe.steps.length, fieldCount:recipe.fields.length, revision:recipe.revision, createdAt:recipe.createdAt, updatedAt:recipe.updatedAt };
+  return { id:recipe.id, name:recipe.name, origin:recipe.origin, startUrl:recipe.startUrl, stepCount:recipe.steps.length, fieldCount:recipe.fields.length, revision:recipe.revision, freeSlots:recipe.freeSlots||null,freeSlotsMessage:recipe.freeSlotsMessage||null,createdAt:recipe.createdAt, updatedAt:recipe.updatedAt };
 }
 function isLaunchLlamaCatalogEntry(recipe) {
   return recipe.submissionPlatform === true &&
@@ -135,11 +136,9 @@ function clientError(run) {
 }
 function canSkip(run) {
   const step=run.steps[run.cursor];
-  return !!step&&!run.requiresRestart&&['paused','failed'].includes(run.status)&&
-    !['auth','verification','credentials','dialog'].includes(run.pauseReason)&&
-    !['auth','goto','switchTab'].includes(step.op)&&!step.authEntry&&
-    !['first-save','seo-open','final-save','shipgrowth-analyze','shipgrowth-slot','shipgrowth-publish','noonlaunch-next'].includes(step.siteAction)&&
-    !['PAYMENT_REQUIRED','SUBMISSION_UNCERTAIN','HUMAN_REQUIRED','WEBSITE_REVIEW'].includes(run.events.at(-1)?.details?.code);
+  return !!step&&!run.requiresRestart&&['ready','running','paused','failed'].includes(run.status)&&
+    (!run.activeStep||run.activeStep.index===run.cursor)&&
+    !['PAYMENT_REQUIRED','SUBMISSION_UNCERTAIN'].includes(run.events.at(-1)?.details?.code);
 }
 function runSummary(run) {
   const signin=run.signin?{mode:run.signin.mode,alreadyLoggedIn:run.signin.alreadyLoggedIn,method:run.signin.method,email:''}:null;
@@ -548,6 +547,34 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           run.lastError='BetterLaunch recording changed. Check the website before starting a new submission.';
           appendInfo(run,run.lastError);
         }
+      }
+    });
+  }
+  const hasScopedWorkflowUpdate=Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(
+    recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchVerifiedFinalV221||
+    recipe.formProfile==='findasaas-v150'&&!recipe.findasaasAuthRecoveryV221||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeSharedGoogleV221||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='curateclick.com'&&!recipe.curateclickFreeSlotsV221
+  ));
+  if(seed&&hasScopedWorkflowUpdate){
+    try{await writeFile(join(store.directory,'store.before-targeted-platform-workflows-v2.2.1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+    catch(error){if(error.code!=='EEXIST')throw error;}
+    await store.mutate(data=>{
+      const changedRecordings=new Set();
+      for(const recipe of Object.values(data.recipes)){
+        if(recipe.archived)continue;
+        const previous=copy(recipe);
+        const changed=fixBetterLaunchFinalAction(recipe)||fixFindasaasAuthRecovery(recipe)||fixDirectreeSharedGoogleAuth(recipe)||configureCurateclickFreeSlots(recipe);
+        if(!changed)continue;
+        data.recipeVersions||={};
+        data.recipeVersions[`${recipe.id}:${previous.revision}`]||=previous;
+        recipe.updatedAt=now();
+        if(recipe.formProfile!=='curateclick-v210')changedRecordings.add(recipe.id);
+      }
+      for(const run of Object.values(data.runs))if(changedRecordings.has(run.recipeId)&&!terminal.has(run.status)){
+        run.requiresRestart=true;run.status='paused';run.control='pause';run.pauseReason='recording-upgrade';
+        run.lastError='The platform recording was updated. Inspect the website, then start a new submission with the saved product data.';
+        appendInfo(run,run.lastError);
       }
     });
   }
@@ -1028,6 +1055,9 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           const r=getRecipe(data,recipeMatch[1]);
           data.recipeVersions ||= {};
           data.recipeVersions[`${r.id}:${r.revision}`] ||= copy(r);
+          if(body.freeSlots!==undefined){check(body.freeSlots===null||['yes','no'].includes(body.freeSlots),400,'Free slots must be Yes, No or not configured.');r.freeSlots=body.freeSlots;}
+          if(body.freeSlotsMessage!==undefined){check(typeof body.freeSlotsMessage==='string'&&body.freeSlotsMessage.length<=500,400,'Free slots message must be 500 characters or fewer.');r.freeSlotsMessage=body.freeSlotsMessage.trim()||null;}
+          if(body.freeSlots==='yes')r.freeSlotsMessage=null;
           if(body.layout!==undefined){check(['single','grid'].includes(body.layout),400,'Choose single or grid layout.');r.layout=body.layout;}
           if(body.signinRequired!==undefined){check(typeof body.signinRequired==='boolean',400,'signinRequired must be boolean.');r.signinRequired=body.signinRequired;}
           if (body.name !== undefined) { check(typeof body.name==='string' && body.name.trim(),400,'Name is required.'); r.name=body.name.trim().slice(0,160); }
@@ -1197,10 +1227,12 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           check(!terminal.has(r.status),409,'This run has already ended.');
           if (body.action==='pause') {r.control='pause';if(r.status==='ready')r.status='paused';appendInfo(r,'Pause requested; an in-flight action may finish.');return r;}
           if(body.resolution==='skip') {
-            check(canSkip(r),409,'Pause a normal failed step before skipping it. Sign-in, verification and submission guards cannot be skipped.');
+            check(canSkip(r),409,'This step cannot be skipped while its result is uncertain or payment is required.');
             check(Number.isInteger(body.expectedIndex)&&body.expectedIndex===r.cursor,409,'The step changed. Refresh the run before skipping.');
             const step=r.steps[r.cursor];
-            r.events.push({eventId:randomUUID(),kind:'step_skipped',index:r.cursor,message:'User explicitly skipped this step; execution is not verified.',details:{sourceLine:step.line,stepId:step.id,op:step.op,target:step.target},at:now()});
+            const activeStep=r.activeStep?.index===r.cursor;
+            const mayHavePartiallyCompleted=activeStep&&!['auth','wait','log','switchTab'].includes(step.op);
+            r.events.push({eventId:randomUUID(),kind:'step_skipped',index:r.cursor,message:'User explicitly skipped this step; execution is not verified.',details:{sourceLine:step.line,stepId:step.id,op:step.op,target:step.target,requestedWhileActive:activeStep,mayHavePartiallyCompleted},at:now()});
             r.cursor++;r.activeStep=null;r.pendingIndex=null;r.control=null;r.status='ready';r.pauseReason=null;r.lastError=null;r.updatedAt=now();return r;
           }
           // Duplicate CONTROL delivery must not clear an active step in a resumed run.

@@ -13,7 +13,7 @@ type AccountResponse={items:PlatformAccountSummary[];platforms:AccountPlatform[]
 type CategoryChoice={category?:string;value:string;label:string};
 type PlatformOverride={fieldKey:string;label:string;kind:'select'|'text'|'list';inputType?:'text'|'textarea'|'url'|'email'|'list';choices?:CategoryChoice[];required?:boolean;help?:string};
 type ValidationReport=PlatformRequirementAnalysis&{productId:string;platformIds:string[];platforms:Array<{platformId:string;platformName:string;valid:boolean;errors:string[];missing:Array<{fieldKey:string;label:string;reason:string;platformNames?:string[]}>;overridesRequired?:PlatformOverride[];optionalOverrides?:PlatformOverride[];unresolvedMappings?:Array<{fieldKey:string;label:string;reason:string}>;authRequired:boolean;googleSupported:boolean}>;overrideKey?:string};
-type Site={domain:string;name:string;attempts:Array<{id:string;origin:string;startUrl:string;stepCount:number;revision:number}>};
+type Site={domain:string;name:string;attempts:Array<{id:string;origin:string;startUrl:string;stepCount:number;revision:number;freeSlots?:'yes'|'no'|null;freeSlotsMessage?:string|null}>};
 
 export default function PlatformsPage({preselectedPlatformId=''}:{preselectedPlatformId?:string}){
   const {state,online,connected,refresh,command}=useWorkspace();
@@ -127,16 +127,17 @@ export default function PlatformsPage({preselectedPlatformId=''}:{preselectedPla
         <input className="control sm:max-w-sm" type="search" placeholder="Search platforms or website URL…" aria-label="Search platforms" value={search} onChange={event=>{setSearch(event.target.value);setPage(0)}}/>
       </div>
       <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
-        <table className="w-full min-w-[720px] text-left text-sm">
-          <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500"><tr><th className="w-12 px-4 py-3"><span className="sr-only">Select</span></th><th className="px-4 py-3">Platform</th><th className="px-4 py-3">Website</th><th className="px-4 py-3">Recording</th><th className="px-4 py-3">Readiness</th></tr></thead>
+        <table className="w-full min-w-[820px] text-left text-sm">
+          <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500"><tr><th className="w-12 px-4 py-3"><span className="sr-only">Select</span></th><th className="px-4 py-3">Platform</th><th className="px-4 py-3">Website</th><th className="px-4 py-3">Recording</th><th className="px-4 py-3">Free Slots</th><th className="px-4 py-3">Readiness</th></tr></thead>
           <tbody className="divide-y divide-slate-100">{shown.map(site=>{
             const recipe=site.attempts.at(-1)!,href=safeUrl(recipe.origin||recipe.startUrl),selected=selectedIds.includes(recipe.id);
             return <tr key={site.domain} className="hover:bg-slate-50"><td className="px-4 py-4"><input type="checkbox" aria-label={`Select ${site.name}`} checked={selected} onChange={event=>toggle(site,event.target.checked)}/></td>
               <td className="px-4 py-4"><div className="font-semibold">{site.name}</div><div className="help">{site.domain}</div></td>
               <td className="px-4 py-4">{href?<a className="text-indigo-700 hover:underline" href={href} target="_blank" rel="noreferrer">{site.domain} ↗</a>:site.domain}</td>
               <td className="px-4 py-4 text-slate-600">{recipe.stepCount} steps · {site.attempts.length} recording{site.attempts.length===1?'':'s'}</td>
+              <td className="px-4 py-4">{recipe.freeSlots==='yes'?<span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">Yes</span>:recipe.freeSlots==='no'?<><span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-800">No</span>{recipe.freeSlotsMessage&&<p className="help mt-2 max-w-xs">{recipe.freeSlotsMessage}</p>}</>:<span className="text-slate-400">—</span>}</td>
               <td className="px-4 py-4 text-slate-600">{statusFor(site)}</td></tr>;
-          })}{!shown.length&&<tr><td colSpan={5} className="p-8 text-center text-slate-500">{online?'No matching platforms with recordings.':'Connecting to LaunchHub…'} <button className="ml-2 text-indigo-600 underline" onClick={refresh}>Refresh</button></td></tr>}</tbody>
+          })}{!shown.length&&<tr><td colSpan={6} className="p-8 text-center text-slate-500">{online?'No matching platforms with recordings.':'Connecting to LaunchHub…'} <button className="ml-2 text-indigo-600 underline" onClick={refresh}>Refresh</button></td></tr>}</tbody>
         </table>
         <div className="flex items-center justify-between gap-3 border-t border-slate-200 p-3 text-xs text-slate-500"><span>{filtered.length?current*size+1:0}–{Math.min(filtered.length,(current+1)*size)} of {filtered.length} platforms</span><div className="flex gap-2"><button className="btn" disabled={current===0} onClick={()=>setPage(current-1)}>Previous</button><button className="btn" disabled={current===last} onClick={()=>setPage(current+1)}>Next</button></div></div>
       </div>

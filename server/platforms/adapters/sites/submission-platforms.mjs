@@ -48,7 +48,7 @@ export const submissionPlatforms = [
   signup:'/sign-up',
   loginEntry:{op:'click',target:'betterlaunch=login-entry',recordedTarget:'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]',fallbackTargets:['xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]'],siteAction:'betterlaunch-login-entry',recordedCommand:"uiv.page.click('xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]');"},
 
-  fields:[url(),optional('logo','Logo','file',{multiple:false})],
+  fields:[url(),logo()],
 
   steps:[
     click('betterlaunch=submit-product',{siteAction:'betterlaunch-open-form'}),
@@ -80,7 +80,7 @@ export const submissionPlatforms = [
 
     click("xpath=//button[normalize-space(.)='Launch for free']"),
 
-    {op:'wait', milliseconds:5000},
+    publish(BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT,targetReceipt),
   ],
  },
  {
