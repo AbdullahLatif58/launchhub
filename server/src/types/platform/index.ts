@@ -26,6 +26,7 @@ export interface PlatformAccountSummary {
   email: string | null;
   authMode: string;
   status: string;
+  isDefault: boolean;
   configured: boolean;
   lastVerifiedAt: string | null;
 }

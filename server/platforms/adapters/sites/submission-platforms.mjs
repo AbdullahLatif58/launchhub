@@ -31,7 +31,7 @@ export const submissionPlatforms = [
   origin:'https://www.betterlaunch.co',
   path:'/dashboard/products',
 
-  ready:'role=link:Submit a product',
+  ready:'role=link:Submit a product',openLogin:'betterlaunch=login',google:'betterlaunch=google-signup',
   signup:'/sign-up',
 
   fields:[url()],
@@ -189,8 +189,8 @@ export function configureSubmissionPlatform(recipe,spec) {
  const fields=spec.fields.map(f=>({...f,...(['name','website','description','tagline','logo','cover','screenshots','email','metaTitle','metaDescription'].includes(f.id)?{productKey:f.id}:{})}));
  const methods=spec.methods||['google'];
  const probe={op:'goto',url:address};
- const auth={op:'auth',siteAction:'platform-auth',target:'platform=google',authBlockId:spec.id+'-oauth',authAfterTarget:spec.ready,
-  auth:{probe:address,ready:spec.ready,google:'platform=google',...(spec.openLogin?{openLogin:spec.openLogin}:{}),...(spec.signup?{signup:spec.origin+spec.signup}:{})}};
+ const auth={op:'auth',siteAction:'platform-auth',target:spec.google||'platform=google',authBlockId:spec.id+'-oauth',authAfterTarget:spec.ready,
+  auth:{probe:address,ready:spec.ready,google:spec.google||'platform=google',...(spec.openLogin?{openLogin:spec.openLogin}:{}),...(spec.signup?{signup:spec.origin+spec.signup}:{})}};
  const checks=['account','continue'].map(kind=>({op:'auth',target:'google='+kind,siteAction:'platform-auth-check',authAfterTarget:spec.ready}));
  const steps=[probe,auth,...checks,...spec.steps].map((step,index)=>({
   id:spec.id+'-s'+(index+1),line:index+1,phase:index<4?'authentication':'submission',...step,

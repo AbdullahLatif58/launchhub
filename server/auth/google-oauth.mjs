@@ -7,7 +7,7 @@ const baseUrl=()=>process.env.APP_BASE_URL?.trim()||'http://127.0.0.1:3000';
 let keys={at:0,value:[]};
 function callbackUrl(){return new URL('/api/auth/google/callback',baseUrl()).toString();}
 export function startGoogleAuth(request,response,mode){
-  if(!['login','signup'].includes(mode))throw Object.assign(new Error('Choose login or signup.'),{status:400});
+  if(mode!=='login')throw Object.assign(new Error('Google sign-in is available for existing LaunchHub accounts.'),{status:400});
   if(!clientId()||!process.env.GOOGLE_CLIENT_SECRET)throw Object.assign(new Error('Google login is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.'),{status:503});
   const state=randomBytes(32).toString('base64url'),nonce=randomBytes(32).toString('base64url');
   const signed=signState({state,nonce,mode,expiresAt:Date.now()+10*60*1000});setCookie(response,request,STATE_COOKIE,signed,{maxAge:600});
@@ -36,8 +36,7 @@ export async function finishGoogleAuth(request,response,prisma){
   if(!user){
     const byEmail=await prisma.user.findUnique({where:{email:google.email}});
     if(byEmail){if(byEmail.googleSubject&&byEmail.googleSubject!==google.googleSubject)throw Object.assign(new Error('That email is already connected to another Google account.'),{status:409});user=await prisma.user.update({where:{id:byEmail.id},data:{googleSubject:google.googleSubject}});}
-    else if(saved.mode==='login')throw Object.assign(new Error('No LaunchHub account exists for that Google email. Choose signup first.'),{status:404});
-    else user=await prisma.user.create({data:{email:google.email,googleSubject:google.googleSubject}});
+    else throw Object.assign(new Error('No LaunchHub account exists for that Google email. Create an account with your name and password first.'),{status:404});
   }
   const session=await createAppSession(prisma,user.id);setCookie(response,request,SESSION_COOKIE,session.token);
   response.writeHead(303,{Location:'/platforms','Cache-Control':'no-store'});response.end();

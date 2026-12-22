@@ -19,8 +19,8 @@ export function configureAIPulse(recipe) {
   Object.assign(email,{label:'Your Email',type:'email',help:"The site will contact this address if it needs more information."});
   const makeField=(id,label,type,extra)=>({id,label,type,required:false,...extra});
   const category=makeField('aipulse_category','Category','fixed',{fixedValue:steps[13].value,help:'Category captured in the supplied recording.'});
-  const freePlan=makeField('aipulse_free_plan','Has Free Plan','boolean',{defaultValue:false});
-  const freeTrial=makeField('aipulse_free_trial','Has Free Trial','boolean',{defaultValue:true});
+  const freePlan=makeField('aipulse_free_plan','Has Free Plan','boolean',{productKey:'freePlan',defaultValue:false});
+  const freeTrial=makeField('aipulse_free_trial','Has Free Trial','boolean',{productKey:'freeTrial',defaultValue:true});
   const features=makeField('aipulse_features','Key Features','list',{maxItems:10,allowBlankRows:true,help:'Add up to 10 features. Each is entered separately and added using Enter.'});
   for(const [i,field] of [[14,freePlan],[15,freeTrial]]) {
     const step=steps[i];
@@ -32,6 +32,7 @@ export function configureAIPulse(recipe) {
   const featureTarget='css=input[placeholder="Enter a feature and press Enter"]';
   for(const i of [18,19]) Object.assign(steps[i],{recordedTarget:steps[i].target,target:featureTarget,expectedType:'text',controlLabel:'Key Features'});
   Object.assign(steps[19],{recordedOp:'click',op:'featureList',fieldId:features.id,augmentation:'User-requested entry of each feature followed by Enter (visible site instruction).'});
+  if(steps[24].op==='click'&&(steps[24].recordedTarget||steps[24].target)==='xpath=/html/body/div[2]/div[2]/form/div[8]/button')steps[24].siteAction='confirmed-submit';
   recipe.fields=[name,description,url,category,freePlan,freeTrial,price,features,email];
   recipe.formProfile='aipulse-v140';
   recipe.signinRequired=false;
@@ -40,6 +41,8 @@ export function configureAIPulse(recipe) {
   // Keep valid old text price; invalid text remains in the archived backup, not in the numeric field.
   const old=recipe.savedValues[price.id];
   if(old!==undefined && !validPrice(old))delete recipe.savedValues[price.id];
+  recipe.aiPulseCanonicalBindingsV211=true;
+  recipe.aiPulseFinalBooleanCheckV212=true;
   recipe.revision++;return true;
 }
 export function validPrice(value) {
@@ -49,10 +52,26 @@ export function validPrice(value) {
 
 // Idempotent update of the same executable recipe. The source stays intact.
 export function fixAIPulsePricing(recipe) {
-  if (recipe.formProfile !== 'aipulse-v140' || new URL(recipe.origin).hostname.replace(/^www\./,'') !== 'aipulse.fyi' || recipe.aiPulsePricingFixed) return false;
-  const targets={aipulse_free_plan:'aipulse=free-plan',aipulse_free_trial:'aipulse=free-trial'};
+  if (recipe.formProfile !== 'aipulse-v140' || new URL(recipe.origin).hostname.replace(/^www\./,'') !== 'aipulse.fyi') return false;
+  const targets={aipulse_free_plan:'boolean=Has Free Plan',aipulse_free_trial:'boolean=Has Free Trial'};
   const steps=recipe.steps.filter(s=>Object.hasOwn(targets,s.fieldId||''));
   if(steps.length!==2||new Set(steps.map(s=>s.fieldId)).size!==2||steps.some(s=>s.op!=='setBoolean'))return false;
-  for(const step of steps){step.recordedTarget ||= step.target;step.target=targets[step.fieldId];}
-  recipe.aiPulsePricingFixed=true;recipe.revision++;return true;
+  let changed=false;
+  for(const step of steps){
+    if(!recipe.aiPulsePricingFixed){step.recordedTarget ||= step.target;step.target=targets[step.fieldId];changed=true;}
+    const field=recipe.fields.find(item=>item.id===step.fieldId);
+    const productKey=step.fieldId==='aipulse_free_plan'?'freePlan':'freeTrial';
+    if(field&&field.productKey!==productKey){field.productKey=productKey;changed=true;}
+  }
+  if(!recipe.aiPulseFinalBooleanCheckV212){
+    const submit=recipe.steps.at(-1);
+    if(submit?.op==='click'&&(submit.recordedTarget||submit.target)==='xpath=/html/body/div[2]/div[2]/form/div[8]/button'&&submit.siteAction!=='confirmed-submit'){
+      submit.siteAction='confirmed-submit';changed=true;
+    }
+    recipe.aiPulseFinalBooleanCheckV212=true;changed=true;
+  }
+  if(!recipe.aiPulsePricingFixed){recipe.aiPulsePricingFixed=true;changed=true;}
+  if(!recipe.aiPulseCanonicalBindingsV211){recipe.aiPulseCanonicalBindingsV211=true;changed=true;}
+  if(changed)recipe.revision++;
+  return changed;
 }

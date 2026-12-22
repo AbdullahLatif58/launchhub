@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {actionLabels,safeUrl,terminal,api} from '../../lib/client-api.js';
 import type {RunSummary} from '../../../types/workspace';
 import {Heading,Notice,Panel,Status} from '../shared/ui/Primitives';
+import {useWorkspace} from '../shared/WorkspaceProvider';
 
 function message(run:RunSummary){
   if(run.requiresRestart)return 'This submission uses an older platform configuration. Check for an existing listing before starting a new submission.';
@@ -18,7 +19,7 @@ function message(run:RunSummary){
 }
 
 export default function RunPage({id}:{id:string}){
-  const [run,setRun]=useState<RunSummary|null>(null),[error,setError]=useState(''),requesting=useRef(false);
+  const ws=useWorkspace();const [run,setRun]=useState<RunSummary|null>(null),[error,setError]=useState(''),[opening,setOpening]=useState(false),requesting=useRef(false);
   const reload=useCallback(async()=>{
     if(requesting.current)return;
     requesting.current=true;
@@ -27,6 +28,7 @@ export default function RunPage({id}:{id:string}){
     finally{requesting.current=false;}
   },[id]);
   useEffect(()=>{void reload();const timer=setInterval(()=>void reload(),2200);return()=>clearInterval(timer);},[reload]);
+  async function openWebsite(){if(opening)return;setOpening(true);setError('');try{await ws.command('FOCUS_RUN',{runId:id});}catch(e){setError((e as Error).message||'Chrome could not open the website tab. Check the extension connection and try again.');}finally{setOpening(false);}}
   if(!run)return <p className="help">{error||'Loading submission…'}</p>;
   const total=run.stepCount||run.totalSteps||0,completed=Math.min(run.cursor||0,total),percent=total?Math.round(completed/total*100):0,finished=terminal(run.status);
   return <>
@@ -43,13 +45,14 @@ export default function RunPage({id}:{id:string}){
         {run.signin&&<p className="help mb-4">{run.signin.alreadyLoggedIn?'Using existing website session':run.signin.method==='google'?'Google sign-in':'Website sign-in'}</p>}
         <div className="flex flex-wrap gap-2">
           <Link className="btn btn-primary" href="/queue">Open submission queue</Link>
+          {(run.tabId||!finished)&&<button className="btn" type="button" disabled={opening} onClick={openWebsite}>{opening?'Opening…':'Open Website'}</button>}
           {run.recipeId&&<Link className="btn" href={'/platforms/'+encodeURIComponent(run.recipeId)}>Open platform</Link>}
           {run.status==='verified'&&safeUrl(run.resultUrl)&&<a className="btn" href={safeUrl(run.resultUrl)!} target="_blank" rel="noreferrer">Open result ↗</a>}
         </div>
         {error&&<div className="mt-4"><Notice error>{error}</Notice></div>}
       </Panel>
       <Panel title="Recent progress">
-        <div className="space-y-3">{(run.events||[]).filter(e=>e.kind!=='info').slice(-15).reverse().map((e,i)=><div key={e.eventId||i} className="border-b border-slate-100 pb-3"><p className="help">{e.at?new Date(e.at).toLocaleTimeString():''}</p><p className="mt-1 text-sm">{e.message||e.kind}</p></div>)}</div>
+        <div className="space-y-3">{(run.events||[]).filter(e=>e.kind!=='info'||e.message==='Already signed in. Continuing to submission.').slice(-15).reverse().map((e,i)=><div key={e.eventId||i} className="border-b border-slate-100 pb-3"><p className="help">{e.at?new Date(e.at).toLocaleTimeString():''}</p><p className="mt-1 text-sm">{e.message||e.kind}</p></div>)}</div>
       </Panel>
     </div>
   </>;

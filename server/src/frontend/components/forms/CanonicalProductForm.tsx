@@ -20,6 +20,7 @@ export interface CanonicalProductFormProps {
   disabled?: boolean;
   headerActions?: React.ReactNode;
   footerActions?: React.ReactNode;
+  showTitle?: boolean;
 }
 
 const MODE_TITLES: Record<CanonicalFormMode, string> = {
@@ -46,6 +47,7 @@ export function CanonicalProductForm({
   disabled = false,
   headerActions,
   footerActions,
+  showTitle = true,
 }: CanonicalProductFormProps) {
   const schema = useMemo(() => {
     const base=getSchemaForMode(mode);
@@ -84,12 +86,10 @@ export function CanonicalProductForm({
       className="space-y-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        {showTitle&&<div>
           <h2 className="text-lg font-semibold text-slate-900">{MODE_TITLES[mode]}</h2>
-          <p className="text-xs text-slate-500">
-            Single canonical form · F1 confirms field · F2 adds item to repeatable fields
-          </p>
-        </div>
+          <p className="text-xs text-slate-500">{mode.startsWith('use_case')?'Describe the reusable workflow and its expected inputs.':'Save product details once and reuse them across platform submissions.'}</p>
+        </div>}
         {headerActions}
       </div>
 

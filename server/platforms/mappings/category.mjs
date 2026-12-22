@@ -120,7 +120,44 @@ function configuredValue(domain, value) {
   return undefined;
 }
 
-export function mapCategoryForPlatform(recipe, field, value) {
+const normalizedOptions = (field) => field.options || [];
+
+function categoryCandidate(domain, field, value) {
+  const choices = normalizedOptions(field);
+  const requirement = getPlatformRequirementByOrigin(domain);
+  const canonical = resolveCanonicalCategory(value);
+  const directOption = choices.find(
+    choice => normalized(choice.value) === normalized(value) || normalized(choice.label) === normalized(value),
+  );
+  const supported = requirement?.categoryRules?.supportedCategories;
+  if (Array.isArray(supported) && supported.length) {
+    const recognized = [value, canonical?.value, canonical?.label].filter(Boolean)
+      .some(candidate => supported.some(item => normalized(item) === normalized(candidate)));
+    if (!recognized && !directOption) return null;
+  }
+  const configured = configuredValue(domain, value);
+  if (configured !== undefined) {
+    const option = choices.find(
+      (choice) => normalized(choice.value) === normalized(configured) || normalized(choice.label) === normalized(configured),
+    );
+    if (choices.length && !option) return null;
+    return { category: value, value: option?.value ?? configured, label: option?.label ?? configured };
+  }
+  const direct = choices.find(
+    (choice) =>
+      normalized(choice.value) === normalized(value) ||
+      normalized(choice.label) === normalized(value) ||
+      (canonical && (normalized(choice.label) === normalized(canonical.label) || normalized(choice.value) === normalized(canonical.value))),
+  );
+  if (choices.length && !direct) return null;
+  return { category: value, value: direct?.value ?? value, label: direct?.label ?? direct?.value ?? value };
+}
+
+/**
+ * Map canonical categories to a platform taxonomy without editing the source
+ * product. `preference` is a platform field value selected by the user.
+ */
+export function mapCategoryForPlatform(recipe, field, value, preference) {
   if (value === undefined || value === null || value === '') return { value, errors: [] };
   let domain = '';
   try {
@@ -131,42 +168,57 @@ export function mapCategoryForPlatform(recipe, field, value) {
     return { errors: [`${field.label} must contain category names.`] };
   }
   const req = getPlatformRequirementByOrigin(domain);
-  if (req?.categoryRules?.maxSelections && values.length > req.categoryRules.maxSelections) {
-    return {
-      errors: [`${field.label} allows at most ${req.categoryRules.maxSelections} category selection(s) on ${domain}.`],
-    };
+  const configuredLimit = req?.categoryRules?.maxSelections;
+  const fieldLimit = Number.isInteger(field.maxItems) && field.maxItems > 0 ? field.maxItems : undefined;
+  const limit = Math.min(configuredLimit || Infinity, fieldLimit || Infinity);
+  const candidates = [];
+  const unsupported = [];
+  for (const category of values) {
+    const candidate = categoryCandidate(domain, field, category);
+    if (!candidate) unsupported.push(category);
+    else if (!candidates.some((item) => normalized(item.value) === normalized(candidate.value))) candidates.push(candidate);
   }
 
-  const choices = field.options || [];
-  const mapped = [];
-  for (const category of values) {
-    const configured = configuredValue(domain, category);
-    if (configured !== undefined) {
-      const option = choices.find(
-        (c) => normalized(c.value) === normalized(configured) || normalized(c.label) === normalized(configured),
-      );
-      if (choices.length && !option) {
-        return { errors: [`${field.label} has no configured ${domain} option for “${category}”.`] };
-      }
-      mapped.push(option?.value ?? configured);
-      continue;
-    }
-    const canonical = resolveCanonicalCategory(category);
-    const direct = choices.find(
-      (c) =>
-        normalized(c.value) === normalized(category) ||
-        normalized(c.label) === normalized(category) ||
-        (canonical && (normalized(c.label) === normalized(canonical.label) || normalized(c.value) === normalized(canonical.value))),
-    );
-    if (choices.length && !direct) {
-      return { errors: [`${field.label} does not support “${category}” on ${domain}. Add a category mapping for this platform.`] };
-    }
-    mapped.push(direct?.value ?? category);
+  if (!candidates.length) {
+    const details = unsupported.length ? ` Unsupported: ${unsupported.map((item) => `“${item}”`).join(', ')}.` : '';
+    return { errors: [`${field.label} has no supported category mapping on ${domain}.${details}`], choices: [] };
   }
-  const mappedValue = Array.isArray(value)
-    ? mapped
-    : field.type === 'list' || field.widget === 'multiselect' || field.multiple
-      ? [mapped[0]]
-      : mapped[0];
-  return { value: mappedValue, errors: [] };
+
+  const preferredValues = preference === undefined || preference === null || preference === ''
+    ? []
+    : Array.isArray(preference) ? preference : [preference];
+  let selected;
+  if (preferredValues.length) {
+    selected = [];
+    for (const preferred of preferredValues) {
+      const candidate = candidates.find((item) => normalized(item.value) === normalized(preferred));
+      if (!candidate) {
+        return {
+          errors: [`Choose a supported ${field.label.toLowerCase()} value for ${domain}.`],
+          choices: candidates,
+          selectionRequired: candidates.length > limit,
+        };
+      }
+      if (!selected.some((item) => normalized(item.value) === normalized(candidate.value))) selected.push(candidate);
+    }
+    if (selected.length > limit) {
+      return { errors: [`${field.label} allows at most ${limit} selection(s) on ${domain}.`], choices: candidates, selectionRequired: true };
+    }
+  } else if (candidates.length > limit) {
+    return {
+      errors: [`Choose a ${field.label.toLowerCase()} for ${domain}; the product has multiple supported choices.`],
+      choices: candidates,
+      selectionRequired: true,
+    };
+  } else selected = candidates;
+
+  const selectedValues = selected.map((item) => item.value);
+  const multi = field.type === 'list' || field.widget === 'multiselect' || field.multiple === true;
+  return {
+    value: multi ? selectedValues : selectedValues[0],
+    errors: [],
+    choices: candidates,
+    unsupported,
+    selectionRequired: false,
+  };
 }

@@ -4,8 +4,10 @@ import {useEffect,useState} from 'react';
 import {api} from '../../lib/client-api.js';
 import type {PlatformAccountSummary} from '../../../types/platform';
 import {Heading,Notice,Panel} from '../shared/ui/Primitives';
+import {useWorkspace} from '../shared/WorkspaceProvider';
 
 export default function PlatformAccountsPage(){
+  const {confirm}=useWorkspace();
   const [accounts,setAccounts]=useState<PlatformAccountSummary[]>([]),[accountId,setAccountId]=useState(''),[email,setEmail]=useState('');
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false);
   async function refresh(){
@@ -24,8 +26,13 @@ export default function PlatformAccountsPage(){
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
   async function remove(account:PlatformAccountSummary){
-    if(busy||!window.confirm(`Remove the saved Google email ${account.email}?`))return;setBusy(true);setError('');
+    if(busy)return;const accepted=await confirm({title:'Remove Google email?',description:`Remove ${account.email} from your saved Google account preferences? Existing submission history will remain available.`,confirmLabel:'Remove email',danger:true});if(!accepted)return;setBusy(true);setError('');
     try{await api(`/api/platform-accounts/${encodeURIComponent(account.id)}`,'DELETE');setAccounts(old=>old.filter(item=>item.id!==account.id));if(accountId===account.id)reset()}
+    catch(e){setError((e as Error).message)}finally{setBusy(false)}
+  }
+  async function setDefault(account:PlatformAccountSummary){
+    if(busy||account.isDefault)return;setBusy(true);setError('');
+    try{const saved=await api(`/api/platform-accounts/${encodeURIComponent(account.id)}/default`,'PATCH',{});setAccounts(old=>old.map(item=>({...item,isDefault:item.id===saved.id})));setNotice(`${account.email} is now your default Google account.`)}
     catch(e){setError((e as Error).message)}finally{setBusy(false)}
   }
   return <>
@@ -35,8 +42,8 @@ export default function PlatformAccountsPage(){
     {loaded&&<div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
       <Panel title="Saved Google emails" description="The browser runner matches the selected email when Google shows an account chooser.">
         <div className="space-y-3">{accounts.map(account=><article key={account.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4">
-          <div><strong>{account.email}</strong><p className="help">{account.status}{account.lastVerifiedAt?` · checked ${new Date(account.lastVerifiedAt).toLocaleString()}`:''}</p></div>
-          <div className="flex gap-2"><button className="btn" type="button" onClick={()=>edit(account)}>Edit</button><button className="btn" type="button" disabled={busy} onClick={()=>remove(account)}>Remove</button></div>
+          <div><strong>{account.email}</strong><p className="help">{account.isDefault?'Default · ':''}{account.status}{account.lastVerifiedAt?` · checked ${new Date(account.lastVerifiedAt).toLocaleString()}`:''}</p></div>
+          <div className="flex gap-2"><button className="btn" type="button" disabled={busy||account.isDefault} onClick={()=>setDefault(account)}>{account.isDefault?'Default':'Set default'}</button><button className="btn" type="button" onClick={()=>edit(account)}>Edit</button><button className="btn" type="button" disabled={busy} onClick={()=>remove(account)}>Remove</button></div>
         </article>)}{!accounts.length&&<p className="rounded-lg bg-slate-50 p-5 text-sm text-slate-600">No Google email saved yet. Add one to use Google-compatible platforms.</p>}</div>
       </Panel>
       <Panel title={accountId?'Edit Google email':'Add a Google email'} description="LaunchHub stores this email preference in PostgreSQL. Google passwords and browser sessions stay in Chrome.">

@@ -66,6 +66,7 @@ export function analyzePlatformRequirements({
   product = {},
   recipes = [],
   accountIds = {},
+  platformOverrides = {},
   requireAccounts = false,
   loginMechanism = '',
 }) {
@@ -119,15 +120,14 @@ export function analyzePlatformRequirements({
       : product.category
         ? (Array.isArray(product.category) ? product.category : [product.category])
         : [];
-    let mappedCategory = null;
+    let mappedCategory = null,categoryChoices=[],requiresCategorySelection=false;
     if (req?.categoryRules?.requiredCount && rawCats.length < req.categoryRules.requiredCount) {
       addMissing('category', 'Category', `${platformName} requires at least ${req.categoryRules.requiredCount} category.`, 'category');
     } else if (rawCats.length > 0) {
-      if (req?.categoryRules?.maxSelections && rawCats.length > req.categoryRules.maxSelections) {
-        addMissing('category', 'Category', `${platformName} allows at most ${req.categoryRules.maxSelections} category selection(s).`, 'category');
-      }
       const catField = (recipe.fields || []).find((f) => f.productKey === 'category' || /categor/i.test(`${f.id} ${f.label}`)) || { label: 'Category', options: [] };
-      const mapped = mapCategoryForPlatform(recipe, catField, rawCats.length === 1 ? rawCats[0] : rawCats);
+      const mapped = mapCategoryForPlatform(recipe, catField, rawCats.length === 1 ? rawCats[0] : rawCats, platformOverrides?.[platformId]?.[catField.id]);
+      categoryChoices=mapped.choices||[];
+      requiresCategorySelection=mapped.selectionRequired===true;
       if (mapped.errors?.length) {
         addMissing('category', 'Category', mapped.errors[0], 'category');
       } else {
@@ -179,6 +179,8 @@ export function analyzePlatformRequirements({
     // 8. Platform-specific recipe fields
     for (const field of recipe.fields || []) {
       if (!field.required || field.type === 'fixed') continue;
+      const mappedKey=mappingKey(field,recipe);
+      if(mappedKey==='category'||mappedKey==='categories'||mappedKey==='tags'||/^tag[1-9]\d*$/i.test(mappedKey||''))continue;
       if (field.productKey && product[field.productKey]) continue;
       const customVal = product.platformFields?.[field.id];
       if (customVal === undefined || customVal === null || String(customVal).trim() === '') {
@@ -191,6 +193,8 @@ export function analyzePlatformRequirements({
       platformName,
       valid: platMissing.length === 0,
       mappedCategory,
+      categoryChoices,
+      requiresCategorySelection,
       mappedTags,
       missing: platMissing,
     };

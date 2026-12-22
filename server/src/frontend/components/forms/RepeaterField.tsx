@@ -25,14 +25,17 @@ export function RepeaterField({
   disabled,
 }: RepeaterFieldProps) {
   const [draft, setDraft] = useState('');
+  const [error,setError]=useState('');
   const list = Array.isArray(values) ? values : [];
 
   const addItem = () => {
     if (disabled) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
+    if(list.some(item=>item.trim().toLowerCase()===trimmed.toLowerCase())){setError('That value is already in the list.');return;}
     if (maxItems && list.length >= maxItems) return;
     onChange([...list, trimmed]);
+    setError('');
     setDraft('');
   };
 
@@ -43,8 +46,11 @@ export function RepeaterField({
 
   const updateItem = (idx: number, nextVal: string) => {
     if (disabled) return;
+    const trimmed=nextVal.trim();
+    if(trimmed&&list.some((item,index)=>index!==idx&&item.trim().toLowerCase()===trimmed.toLowerCase())){setError('That value is already in the list.');return;}
     const copy = [...list];
     copy[idx] = nextVal;
+    setError('');
     onChange(copy);
   };
 
@@ -74,11 +80,13 @@ export function RepeaterField({
             disabled={disabled}
             onChange={(e) => updateItem(idx, e.target.value)}
             onKeyDown={onKeyDown}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+            aria-label={`${label} ${idx+1}`}
+            className="control"
           />
           {!disabled && (
             <button
               type="button"
+              aria-label={`Remove ${label.toLowerCase()} ${idx+1}`}
               onClick={() => removeItem(idx)}
               className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-red-50 hover:text-red-700"
             >
@@ -104,7 +112,7 @@ export function RepeaterField({
               }
             }}
             placeholder={placeholder}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+            className="control"
           />
           <button
             type="button"
@@ -116,6 +124,7 @@ export function RepeaterField({
           </button>
         </div>
       )}
+      {error&&<p role="alert" className="text-xs text-rose-700">{error}</p>}
       {help && <p className="text-xs text-slate-500">{help}</p>}
     </div>
   );

@@ -3,20 +3,19 @@
 import {useEffect,useState} from 'react';
 import {api} from '../../lib/client-api.js';
 import {products} from '../../lib/workspace-api';
-import type {Product,FieldValue,FieldConfig,PageResult} from '../../../types/workspace';
-import type {FormFieldSchema} from '../../../types/forms';
+import type {Product,FieldValue,PageResult} from '../../../types/workspace';
 import {Heading,Panel,Notice} from '../shared/ui/Primitives';
 import {CanonicalProductForm} from '../forms/CanonicalProductForm';
 import Pagination from '../shared/ui/Pagination';
+import {useWorkspace} from '../shared/WorkspaceProvider';
 
 export default function ProductsPage(){
-  const [extraFields,setExtraFields]=useState<FieldConfig[]>([]);
+  const {confirm}=useWorkspace();
   const [data,setData]=useState<PageResult<Product>>({items:[],total:0,page:1,limit:25});
   const [q,setQ]=useState(''),[page,setPage]=useState(1),[revision,setRevision]=useState(0);
   const [edit,setEdit]=useState<Product|null>(null),[values,setValues]=useState<Record<string,unknown>>({});
   const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
 
-  useEffect(()=>{api('/api/workspace/product-fields').then(r=>setExtraFields(r.fields||[])).catch(()=>{});},[]);
   useEffect(()=>{
     let stale=false;
     const timer=setTimeout(()=>products({q,page}).then(r=>{if(!stale)setData(r)}).catch(e=>{if(!stale)setError(e.message)}),150);
@@ -38,18 +37,14 @@ export default function ProductsPage(){
     }catch(err){setError((err as Error).message)}finally{setBusy(false)}
   }
   async function deleteProduct(product:Product){
-    if(busy||!window.confirm(`Delete “${product.name}”? Products with submission history are protected.`))return;
+    if(busy)return;
+    const accepted=await confirm({title:'Delete product?',description:`Delete “${product.name}”? This removes the saved product details. Historical submissions and recording references are protected.`,confirmLabel:'Delete product',danger:true});
+    if(!accepted)return;
     setBusy(true);setError('');
     try{await api('/api/workspace/products/'+encodeURIComponent(product.id),'DELETE');setRevision(n=>n+1)}
     catch(err){setError((err as Error).message)}finally{setBusy(false)}
   }
 
-  const baseKeys=new Set(['name','website','tagline','shortDescription','longDescription','email','category','categories','tags','platformTypes','pricingModel','price','freePlan','freeTrial','targetUsers','languages','techStack','frameworks','libraries','databases','hosting','features','useCases','logo','cover','screenshots','videoUrl','demoVideo','twitter','socialLinkedIn','facebook','instagram','youtube','github','metaTitle','metaDescription','loginMechanism','platforms']);
-  const componentFor:Record<string,FormFieldSchema['component']>={text:'text',url:'url',email:'email',number:'number',textarea:'textarea',list:'repeater',boolean:'checkbox',file:'file',select:'multiselect'};
-  const additionalFields:FormFieldSchema[]=extraFields.filter(field=>!baseKeys.has(field.id)&&componentFor[field.type]).map(field=>({
-    key:field.id,label:field.label,component:componentFor[field.type],section:'Additional product information',required:false,
-    help:field.help,maxItems:field.maxItems,multiple:field.multiple,options:(field as FieldConfig&{options?:FormFieldSchema['options']}).options,
-  }));
   return <>
     <Heading title="Products" description="Manage the saved product details reused by every platform submission."/>
     <div className="mb-4 flex flex-wrap justify-between gap-3">
@@ -58,7 +53,7 @@ export default function ProductsPage(){
     </div>
     {error&&<div className="mb-4"><Notice error>{error}</Notice></div>}
     {open&&<div className="mb-6"><Panel title={edit?'Edit product':'Add product'} description="Product details are saved once and reused for platform submissions.">
-      <CanonicalProductForm mode={edit?'product_edit':'product_create'} values={values} onChange={next=>setValues(next as Record<string,FieldValue>)} additionalFields={additionalFields} submitLabel={busy?'Saving…':'Save product'} onSubmit={saveProduct} submitting={busy} footerActions={<button type="button" className="btn" disabled={busy} onClick={()=>setOpen(false)}>Cancel</button>}/>
+      <CanonicalProductForm mode={edit?'product_edit':'product_create'} values={values} onChange={next=>setValues(next as Record<string,FieldValue>)} showTitle={false} submitLabel={busy?'Saving…':'Save product'} onSubmit={saveProduct} submitting={busy} footerActions={<button type="button" className="btn" disabled={busy} onClick={()=>setOpen(false)}>Cancel</button>}/>
     </Panel></div>}
     <div className="surface overflow-x-auto"><table className="w-full text-left text-sm">
       <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="p-4">Product</th><th className="p-4">Website</th><th className="p-4">Updated</th><th className="p-4">Actions</th></tr></thead>

@@ -22,7 +22,8 @@ export function AssetField({id,label,value,multiple=false,disabled=false,help,on
       const uploaded:ProductAsset[]=[];
       for(const file of Array.from(files)){
         const data=encode(new Uint8Array(await file.arrayBuffer()));
-        uploaded.push(await api('/api/assets','POST',{name:file.name,type:file.type||'application/octet-stream',data}));
+        const saved=await api('/api/assets','POST',{name:file.name,type:file.type||'application/octet-stream',data});
+        uploaded.push({assetId:saved.id,name:saved.name,type:saved.type,size:saved.size});
       }
       const next=multiple?[...assets,...uploaded].slice(0,20):uploaded.slice(0,1);
       onChange(multiple?next:next[0]);

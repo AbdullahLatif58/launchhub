@@ -21,17 +21,20 @@ model User {
   useCases         UseCase[]
   workflows        WorkflowBatch[]
   jobs             WorkspaceJob[]
-  queueControl     QueueControl?
+  queueControl     QueueControl[]
 
   @@map("users")
 }
 
 model QueueControl {
-  userId    String   @id @map("user_id")
+  userId    String   @map("user_id")
+  runnerId  String   @map("runner_id")
   status    String   @default("paused")
+  manualPaused Boolean @default(false) @map("manual_paused")
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@id([userId, runnerId])
   @@map("queue_controls")
 }
 
@@ -70,13 +73,19 @@ model AppSession {
 }
 
 model ExtensionSession {
-  id        String    @id @default(uuid())
-  userId    String    @map("user_id")
-  tokenHash String    @unique @map("token_hash")
-  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
-  lastSeen  DateTime? @map("last_seen") @db.Timestamptz(3)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  tokenHash        String    @unique @map("token_hash")
+  refreshTokenHash String?   @unique @map("refresh_token_hash")
+  runnerId         String?   @unique @map("runner_id")
+  extensionId      String?   @map("extension_id")
+  version          String?
+  activeRunId      String?   @map("active_run_id")
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz(3)
+  refreshExpiresAt DateTime? @map("refresh_expires_at") @db.Timestamptz(3)
+  lastSeen         DateTime? @map("last_seen") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
   @@map("extension_sessions")
@@ -136,6 +145,7 @@ model Campaign {
 model WorkspaceJob {
   id               String    @id
   userId           String?   @map("user_id")
+  runnerId         String?   @map("runner_id")
   platformAccountId String?  @map("platform_account_id")
   campaignId       String?   @map("campaign_id")
   productId        String?   @map("product_id")
