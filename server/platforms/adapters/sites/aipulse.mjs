@@ -50,6 +50,60 @@ export function validPrice(value) {
 }
 
 
+const AIPULSE_CHECKBOX_FALLBACKS = Object.freeze({
+  aipulse_free_plan: Object.freeze([
+    'id=_R_linpflb_-form-item',
+    'xpath=/html/body/div[2]/div[2]/form/div[5]/div/input',
+  ]),
+  aipulse_free_trial: Object.freeze([
+    'id=_R_15inpflb_-form-item',
+    'xpath=/html/body/div[2]/div[2]/form/div[5]/div[2]/input',
+  ]),
+});
+
+/** Bind only AI Pulse steps 15–18 to saved product values and current selectors. */
+export function fixAIPulseSteps15to18(recipe) {
+  if (recipe.formProfile !== 'aipulse-v140' || new URL(recipe.origin).hostname.replace(/^www\./,'') !== 'aipulse.fyi' || recipe.aiPulseSteps15to18V213) return false;
+  const steps=recipe.steps||[];
+  const plan=recipe.fields?.find(field=>field.id==='aipulse_free_plan');
+  const trial=recipe.fields?.find(field=>field.id==='aipulse_free_trial');
+  const price=recipe.fields?.find(field=>field.productKey==='price'||field.id==='f005');
+  const [planStep,trialStep,priceClick,priceFill]=steps.slice(14,18);
+  if(!plan||!trial||!price||planStep?.fieldId!=='aipulse_free_plan'||trialStep?.fieldId!=='aipulse_free_trial'||priceFill?.fieldId!==price.id||priceClick?.op!=='click'||priceFill?.op!=='fill')return false;
+
+  const bindBoolean=(step,field)=>{
+    step.recordedTarget ||= step.target;
+    step.recordedOp ||= 'click';
+    step.op='setBoolean';
+    step.fieldId=field.id;
+    step.controlLabel=field.label;
+    step.target=`boolean=${field.label}`;
+    step.fallbackTargets=[...AIPULSE_CHECKBOX_FALLBACKS[field.id]];
+  };
+  bindBoolean(planStep,plan);
+  bindBoolean(trialStep,trial);
+
+  priceClick.recordedTarget ||= priceClick.target;
+  priceClick.fieldId=price.id;
+  priceClick.valueSource='client';
+  priceClick.target=`input=${price.label}`;
+  priceClick.expectedType='number';
+  priceClick.controlLabel=price.label;
+
+  priceFill.recordedTarget ||= priceFill.target;
+  priceFill.fieldId=price.id;
+  priceFill.valueSource='client';
+  priceFill.target=`input=${price.label}`;
+  priceFill.expectedType='number';
+  priceFill.controlLabel=price.label;
+  delete priceFill.value;
+
+  recipe.aiPulseSteps15to18V213=true;
+  recipe.revision++;
+  return true;
+}
+
+
 // Idempotent update of the same executable recipe. The source stays intact.
 export function fixAIPulsePricing(recipe) {
   if (recipe.formProfile !== 'aipulse-v140' || new URL(recipe.origin).hostname.replace(/^www\./,'') !== 'aipulse.fyi') return false;

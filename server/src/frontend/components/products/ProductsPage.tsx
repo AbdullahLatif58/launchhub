@@ -8,6 +8,7 @@ import {Heading,Panel,Notice} from '../shared/ui/Primitives';
 import {CanonicalProductForm} from '../forms/CanonicalProductForm';
 import Pagination from '../shared/ui/Pagination';
 import {useWorkspace} from '../shared/WorkspaceProvider';
+import {productFormValues} from '../../../config/platform-product-fields/index.mjs';
 
 export default function ProductsPage(){
   const {confirm}=useWorkspace();
@@ -24,7 +25,7 @@ export default function ProductsPage(){
 
   function begin(product:Product|null){
     setEdit(product);
-    setValues(product?{...product.details,name:product.name,website:product.website}:{ });
+    setValues(product?{...productFormValues(product.details),name:product.name,website:product.website}:{ });
     setError('');setOpen(true);
   }
   async function saveProduct(){

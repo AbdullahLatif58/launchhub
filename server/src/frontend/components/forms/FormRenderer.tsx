@@ -74,6 +74,27 @@ export function FormRenderer({
             disabled={disabled}
           />
         );
+      case 'select':
+        return (
+          <label key={field.key} htmlFor={field.key} className="block text-sm font-medium text-slate-800">
+            {field.label}
+            {field.required && <span className="ml-1 text-red-600">*</span>}
+            <select
+              id={field.key}
+              className="control mt-1"
+              value={String(val ?? '')}
+              onChange={(event) => onChange(field.key, event.target.value)}
+              required={field.required}
+              disabled={disabled}
+            >
+              <option value="">{field.placeholder || `Select ${field.label.toLowerCase()}`}</option>
+              {(field.options || []).map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            {field.help && <span className="mt-1 block text-xs font-normal text-slate-500">{field.help}</span>}
+          </label>
+        );
       case 'textarea':
         return (
           <TextAreaField
@@ -196,6 +217,10 @@ export function FormRenderer({
             value={Array.isArray(val) ? (val as string[]) : []}
             onChange={(next) => onChange(field.key, next)}
             multiple={field.multiple ?? true}
+            allowCustom={field.allowCustom}
+            searchable={field.searchable}
+            maxSelections={field.maxItems}
+            placeholder={field.placeholder}
             required={field.required}
             disabled={disabled}
             help={field.help}

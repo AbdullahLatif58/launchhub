@@ -48,6 +48,7 @@ export interface FormFieldSchema {
     | 'url'
     | 'email'
     | 'number'
+    | 'select'
     | 'category'
     | 'multiselect'
     | 'tags'
@@ -65,6 +66,8 @@ export interface FormFieldSchema {
   placeholder?: string;
   help?: string;
   multiple?: boolean;
+  allowCustom?: boolean;
+  searchable?: boolean;
   options?: FormOption[];
   maxItems?: number;
   minItems?: number;

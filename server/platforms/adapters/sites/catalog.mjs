@@ -8,7 +8,7 @@ export const platformDefaults={
   'xpath=//*[@id="tool-submit-form"]/div/div/label[2]/div/input':'tagline',
   'xpath=//*[@id="tool-submit-form"]/div/div/div/div/input':'logo',
   'xpath=//*[@id="tool-submit-form"]/div/div[2]/div/div/input':'screenshots'}},
- 'tinylaunch.com':{name:'TinyLaunch',fields:{'xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea':'description'}},
+ 'tinylaunch.com':{name:'TinyLaunch',fieldIds:{handle:'makerHandle'},fields:{'xpath=/html/body/div/main/div/form/div/fieldset[4]/div/div/div/div[2]/div/textarea':'description'}},
  'alternativeto.net':{name:'AlternativeTo',fields:{'id=socialLinks.10.url':'socialLinkedIn'}},
  'directree.io':{name:'Directree',fields:{'id=tool-url':'website'}},
  'findasaas.com':{name:'FindASaaS',fieldIds:{findasaas_tag_1:'tag1',findasaas_tag_2:'tag2',findasaas_tag_3:'tag3'}},

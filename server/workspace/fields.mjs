@@ -55,7 +55,8 @@ function productValue(details,key,field){
       return values.map(value=>CANONICAL_LANGUAGES.find(item=>norm(item.value)===norm(value)||norm(item.code)===norm(value)||norm(item.label)===norm(value))?.label||String(value).trim()).filter(Boolean);
     }
     case 'pricingModel':return firstValue(details.pricingModel,details.pricing);
-    case 'socialLinkedIn':return firstValue(details.socialLinkedIn,details.socialLinks?.linkedin);
+    case 'markets':return normalizeTags(details.markets);
+    case 'socialLinkedIn':return details.socialLinkedIn!==undefined?details.socialLinkedIn:details.socialLinks?.linkedin;
     case 'twitter':return firstValue(details.twitter,details.socialLinks?.twitter);
     case 'facebook':return firstValue(details.facebook,details.socialLinks?.facebook);
     case 'instagram':return firstValue(details.instagram,details.socialLinks?.instagram);
@@ -64,6 +65,9 @@ function productValue(details,key,field){
     case 'demoVideo':return firstValue(details.demoVideo,details.videoUrl,details.videos);
     case 'targetUsers':return firstValue(details.targetUsers,details.audience);
     case 'features':return firstValue(details.features,details.keyFeatures);
+    case 'launchType':return details.launchType!==undefined?details.launchType:details.submissionType;
+    case 'listingPurpose':return details.listingPurpose!==undefined?details.listingPurpose:details.projectPurpose;
+    case 'makerHandle':return details.makerHandle!==undefined?details.makerHandle:details.handle;
     default:return key?details[key]:undefined;
   }
 }

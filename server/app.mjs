@@ -27,14 +27,14 @@ import { resolveAssetReference, hasAssetReference } from './workspace/assets.mjs
 import { compileRecording } from './src/shared/recording.js';
 import { expandRecordedRepeats } from './recordings/repeaters.mjs';
 import { normalizeSignin, temporaryCredentials } from './signin.mjs';
-import { configureAIPulse, configureFindASaaS, configureFindasaasSession, configureCurateclick, fixAIPulsePricing, validPrice } from './platforms/adapters/site-updates.mjs';
+import { configureAIPulse, configureFindASaaS, configureFindasaasSession, configureCurateclick, fixAIPulsePricing, fixAIPulseSteps15to18, validPrice } from './platforms/adapters/site-updates.mjs';
 
 import {patchCurateclick,patchCurateclickFinal,normalizeCurateTags} from './platforms/adapters/sites/curateclick.mjs';
 import {configureNoonlaunch,patchNoonlaunchSession} from './platforms/adapters/sites/noonlaunch.mjs';
 import {configureShipgrowth,patchShipgrowthAuth} from './platforms/adapters/sites/shipgrowth.mjs';
 import {patchFindasaas,patchFindasaasSubmission} from './platforms/adapters/sites/findasaas.mjs';
 
-import {submissionPlatforms,configureSubmissionPlatform} from './platforms/adapters/sites/submission-platforms.mjs';
+import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflow,stripBetterLaunchOriginalSubmit} from './platforms/adapters/sites/submission-platforms.mjs';
 
 export const VERSION = '2.1.0';
 const COMPILER_VERSION = 2;
@@ -159,7 +159,14 @@ function fullRecipe(data, recipe) {
 function compile(source, name) {
   check(typeof source === 'string' && source.trim(),400,'Paste a UI.Vision recording first.');
   check(source.length <= 1_000_000,413,'Recording exceeds 1 MB.');
-  return compileRecording(source, { name:safeText(name,160) || 'Recording' });
+  const recordingName=safeText(name,160)||'Recording';
+  const compiled=compileRecording(source,{name:recordingName});
+  const isBetterLaunch=compiled.candidates?.some(candidate=>{
+    try{return new URL(candidate.origin||candidate.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='betterlaunch.co';}catch{return false;}
+  });
+  if(!isBetterLaunch)return compiled;
+  const sanitized=stripBetterLaunchOriginalSubmit(compiled.source??source);
+  return sanitized===(compiled.source??source)?compiled:compileRecording(sanitized,{name:recordingName});
 }
 function addCompiled(data, result, candidateIds, seeded = false) {
   check(!result.errors?.length,422,'Some recording lines are unsupported. Fix the listed lines before saving.',result.errors);
@@ -405,6 +412,23 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       }
     });
   }
+  // Update only AI Pulse steps 15–18. Snapshot the old revision before the
+  // Store mutation so JSON/PostgreSQL recording rows and checksums sync from
+  // the same durable versioned data on this write.
+  if(seed && Object.values(store.data.recipes).some(r=>!r.archived&&r.formProfile==='aipulse-v140'&&!r.aiPulseSteps15to18V213)) {
+    try { await writeFile(join(store.directory,'store.before-aipulse-steps-15-18-v2.1.1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'}); }
+    catch(error){if(error.code!=='EEXIST')throw error;}
+    await store.mutate(data=>{
+      for(const recipe of Object.values(data.recipes)) {
+        if(recipe.archived||recipe.formProfile!=='aipulse-v140'||recipe.aiPulseSteps15to18V213)continue;
+        const previous=copy(recipe);
+        if(!fixAIPulseSteps15to18(recipe))continue;
+        data.recipeVersions ||= {};
+        data.recipeVersions[`${recipe.id}:${previous.revision}`] ||= previous;
+        recipe.updatedAt=now();
+      }
+    });
+  }
   // v2.1: preserve recipe IDs/values, add CurateClick exactly once, and
   // version only the FindASaaS session bindings. Archived source stays intact.
   if(seed && !store.data.v210Seeded) {
@@ -494,6 +518,38 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       data.submissionPlatformsSeeded=true;
     });
   }
+  }
+  // BetterLaunch is the only submission recipe upgraded in-place here. Its
+  // stable step IDs let the migration remove only the known original submit.
+  if(seed && Object.values(store.data.recipes).some(recipe=>!recipe.archived&&recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchWorkflowV2)) {
+    try { await writeFile(join(store.directory,'store.before-betterlaunch-workflow-v2.2.0.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'}); }
+    catch(error){if(error.code!=='EEXIST')throw error;}
+    const source=compile(await readFile(join(ROOT,'recordings','betterlaunch.uiv.txt'),'utf8'),'BetterLaunch');
+    check(!source.errors.length&&source.candidates.length===1,500,'BetterLaunch source recording is incomplete.');
+    const sourceHash=createHash('sha256').update(source.source).digest('hex');
+    const sourceId=`source_${sourceHash.slice(0,24)}`;
+    await store.mutate(data=>{
+      data.sources[sourceId] ||= {id:sourceId,hash:sourceHash,source:source.source,normalizedSource:source.normalizedSource,audit:source.audit,adjustments:source.adjustments,actionCount:source.actionCount,createdAt:now()};
+      for(const recipe of Object.values(data.recipes)) {
+        if(recipe.archived||recipe.formProfile!=='betterlaunch-submission'||recipe.betterLaunchWorkflowV2)continue;
+        const previous=copy(recipe);
+        if(!fixBetterLaunchWorkflow(recipe))continue;
+        data.recipeVersions ||= {};
+        data.recipeVersions[`${recipe.id}:${previous.revision}`] ||= previous;
+        recipe.sourceId=sourceId;
+        recipe.sourceHash=sourceHash;
+        recipe.updatedAt=now();
+        for(const run of Object.values(data.runs)) {
+          if(run.recipeId!==recipe.id||terminal.has(run.status))continue;
+          run.requiresRestart=true;
+          run.status='paused';
+          run.control='pause';
+          run.pauseReason='recording-upgrade';
+          run.lastError='BetterLaunch recording changed. Check the website before starting a new submission.';
+          appendInfo(run,run.lastError);
+        }
+      }
+    });
   }
   let workspace=null;
   async function getWorkspace(){if(!workspace)workspace=(async()=>{if(isPostgresConfigured())return PrismaWorkspaceDatabase.open(store.directory,ROOT);const {WorkspaceDatabase}=await import('./workspace/database.mjs');return new WorkspaceDatabase(store.directory,ROOT);})().catch(error=>{workspace=null;throw error;});return workspace;}

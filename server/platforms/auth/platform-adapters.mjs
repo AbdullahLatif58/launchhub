@@ -3,7 +3,7 @@ const flows=new Set(['session','login','signup']);
 const hostname=recipe=>{try{return new URL(recipe.origin).hostname.replace(/^www\./,'').toLowerCase();}catch{return '';}};
 export const platformKeyForRecipe=hostname;
 const platformAuthDefaults={
-  'betterlaunch.co':{openLogin:'betterlaunch=login',google:'betterlaunch=google-signup'},
+  'betterlaunch.co':{openLogin:'betterlaunch=login-entry',google:'betterlaunch=google-signup'},
 };
 
 /** Static configuration is keyed by each platform's origin; selector values are taken from its saved auth block. */

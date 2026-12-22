@@ -1,4 +1,17 @@
-const options = labels => labels.split('|').map(label=>({label,value:label}));
+import {
+ SIDEPROJECTORS_LISTING_PURPOSES,
+ SIDEPROJECTORS_PROJECT_TYPES,
+ TRYLAUNCH_LAUNCH_TYPES,
+} from '../../../src/config/platform-product-fields/index.mjs';
+
+const options = labels => (Array.isArray(labels)?labels:labels.split('|')).map(label=>({label,value:label}));
+export const BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT='xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button';
+export function stripBetterLaunchOriginalSubmit(source){
+ return String(source||'').split(/\r?\n/).filter(line=>{
+  const match=line.match(/^\s*uiv\.page\.click\(\s*(['"])(.*?)\1\s*\);\s*$/);
+  return !match||match[2]!==BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT;
+ }).join('\n');
+}
 const field = (id,label,type='text',extra={}) => ({id,label,type,required:true,...extra});
 const optional = (id,label,type='text',extra={}) => field(id,label,type,{required:false,...extra});
 const dropdown = (id,label,labels,extra={}) => field(id,label,'select',{widget:'dropdown',options:options(labels),...extra});
@@ -31,13 +44,14 @@ export const submissionPlatforms = [
   origin:'https://www.betterlaunch.co',
   path:'/dashboard/products',
 
-  ready:'role=link:Submit a product',openLogin:'betterlaunch=login',google:'betterlaunch=google-signup',
+  ready:'betterlaunch=products',openLogin:'betterlaunch=login-entry',google:'betterlaunch=google-signup',
   signup:'/sign-up',
+  loginEntry:{op:'click',target:'betterlaunch=login-entry',recordedTarget:'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]',fallbackTargets:['xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]'],siteAction:'betterlaunch-login-entry',recordedCommand:"uiv.page.click('xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]');"},
 
-  fields:[url()],
+  fields:[url(),optional('logo','Logo','file',{multiple:false})],
 
   steps:[
-    click('role=link:Submit a product'),
+    click('betterlaunch=submit-product',{siteAction:'betterlaunch-open-form'}),
 
     fill('website',
       'xpath=/html/body/main/div/div/form/div/div/div/div/input'),
@@ -47,6 +61,12 @@ export const submissionPlatforms = [
     click('xpath=/html/body/main/div/div/form/div/div/div/div/button/span'),
 
     {op:'wait', milliseconds:30000},
+
+    {...upload('logo','id=logo-upload'),siteAction:'betterlaunch-logo-upload'},
+
+    {...wait('betterlaunch=logo-confirm',20000),siteAction:'betterlaunch-logo-dialog',fieldId:'logo',valueSource:'client'},
+
+    click('betterlaunch=logo-confirm',{siteAction:'betterlaunch-logo-confirm',fieldId:'logo',valueSource:'client'}),
 
     wait('xpath=/html/body/main/div/div/form/div[2]/div/button',120000),
 
@@ -61,8 +81,6 @@ export const submissionPlatforms = [
     click("xpath=//button[normalize-space(.)='Launch for free']"),
 
     {op:'wait', milliseconds:5000},
-
-    
   ],
  },
  {
@@ -70,7 +88,7 @@ export const submissionPlatforms = [
   ready:'any=role=heading:Basic Information||role=heading:Media & Assets||role=heading:Product Details||role=heading:Choose Your Plan||role=heading:Review & Submit',
   signup:'/auth?mode=signup',openLogin:'platform=login',
   fields:[
-   dropdown('submissionType','Launch type','Founder Launch|Community Launch'),field('name','Product name'),field('tagline','Tagline'),url(),
+   dropdown('submissionType','Launch type',TRYLAUNCH_LAUNCH_TYPES),field('name','Product name'),field('tagline','Tagline'),url(),
    optional('twitterHandle','X (Twitter) handle'),field('logo','Product icon','file',{multiple:false}),field('cover','Hero image','file',{multiple:false}),
    optional('screenshots','Screenshots','file',{multiple:true,maxItems:6,help:'The website asks for 3–6 images.'}),optional('demoVideo','Demo video URL','url'),
    field('description','Description','textarea'),multi('categories','Categories',tryCategories,3),multi('platforms','Platforms','Web|iOS|Android|Hardware',4),
@@ -157,8 +175,8 @@ export const submissionPlatforms = [
   id:'sideprojectors',name:'SideProjectors',origin:'https://www.sideprojectors.com',path:'/submit/type',
   ready:'platform=side-type',openLogin:'platform=login',
   fields:[
-   dropdown('projectPurpose','Listing purpose','I want to promote / showcase my project|I’m seeking a co-founder / collaborator|I’d like to sell my project'),
-   dropdown('projectType','Project type','SaaS Business|E-Commerce Store|Blog|Website / Web Application|Mobile App|Desktop App|Browser extension / Plugin|Game|Domain Name|Other'),
+   dropdown('projectPurpose','Listing purpose',SIDEPROJECTORS_LISTING_PURPOSES),
+   dropdown('projectType','Project type',SIDEPROJECTORS_PROJECT_TYPES),
    field('name','Project name'),field('tagline','Project pitch'),optional('website','Project homepage','url'),
    field('description','Project description','textarea'),list('markets','Markets',5),
    optional('screenshots','Project screenshots','file',{multiple:true}),
@@ -192,13 +210,48 @@ export function configureSubmissionPlatform(recipe,spec) {
  const auth={op:'auth',siteAction:'platform-auth',target:spec.google||'platform=google',authBlockId:spec.id+'-oauth',authAfterTarget:spec.ready,
   auth:{probe:address,ready:spec.ready,google:spec.google||'platform=google',...(spec.openLogin?{openLogin:spec.openLogin}:{}),...(spec.signup?{signup:spec.origin+spec.signup}:{})}};
  const checks=['account','continue'].map(kind=>({op:'auth',target:'google='+kind,siteAction:'platform-auth-check',authAfterTarget:spec.ready}));
- const steps=[probe,auth,...checks,...spec.steps].map((step,index)=>({
-  id:spec.id+'-s'+(index+1),line:index+1,phase:index<4?'authentication':'submission',...step,
+ const authIndex=spec.loginEntry?2:1,authSequence=[...(spec.loginEntry?[spec.loginEntry]:[]),auth,...checks];
+ const steps=[probe,...authSequence,...spec.steps].map((step,index)=>({
+  id:spec.id+'-s'+(index+1),line:index+1,phase:index<authIndex+3?'authentication':'submission',...step,
   ...(step.fieldId&&fields.find(f=>f.id===step.fieldId)?.required===false&&step.siteAction!=='tiny-onboarding'?{optional:true}:{}),
  }));
  Object.assign(recipe,{name:spec.name,origin:spec.origin,startUrl:address,steps,fields,formProfile:spec.id+'-submission',
   signinMethods:methods,signinRequired:true,allowedOrigins:[spec.origin,spec.origin.includes('www.')?spec.origin.replace('www.',''):spec.origin.replace('://','://www.')],
-  authBlocks:[{id:spec.id+'-oauth',entryStepIds:[steps[1].id],authStepIds:steps.slice(2,4).map(s=>s.id),afterStepId:steps[4].id,afterTarget:spec.ready}],
+  authBlocks:[{id:spec.id+'-oauth',entryStepIds:[steps[authIndex].id],authStepIds:steps.slice(authIndex+1,authIndex+3).map(s=>s.id),afterStepId:steps[authIndex+3].id,afterTarget:spec.ready}],
   submissionPlatform:true});
+ if(spec.id==='betterlaunch')recipe.betterLaunchWorkflowV2=true;
  recipe.revision++;
+}
+
+/** Upgrade the existing BetterLaunch recipe by stable step identity, preserving every other action. */
+export function fixBetterLaunchWorkflow(recipe) {
+ if(!recipe||recipe.betterLaunchWorkflowV2||recipe.formProfile!=='betterlaunch-submission'||new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()!=='betterlaunch.co')return false;
+ const spec=submissionPlatforms.find(item=>item.id==='betterlaunch'),steps=recipe.steps||[];
+ const auth=steps.find(step=>step.id==='betterlaunch-s2'&&step.op==='auth'&&step.siteAction==='platform-auth');
+ const openForm=steps.find(step=>step.id==='betterlaunch-s5'&&step.op==='click');
+ const originalLogoInsertionPoint=steps.find(step=>step.id==='betterlaunch-s10');
+ const originalFinalSubmit=steps.find(step=>step.id==='betterlaunch-s17'&&step.op==='click'&&step.target===BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT);
+ if(!auth||!openForm||!originalLogoInsertionPoint||!originalFinalSubmit||steps.filter(step=>step.id==='betterlaunch-s17').length!==1)return false;
+ const loginEntry={...structuredClone(spec.loginEntry),id:'betterlaunch-login-entry'};
+ const logoSteps=spec.steps.filter(step=>['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm'].includes(step.siteAction)).map((step,index)=>({...structuredClone(step),id:['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm'][index]}));
+ if(logoSteps.length!==3)return false;
+ const output=[];
+ for(const step of steps){
+  if(step===originalFinalSubmit)continue;
+  if(step===auth)output.push(loginEntry);
+  if(step===originalLogoInsertionPoint)output.push(...logoSteps);
+  output.push(step);
+ }
+ const logo=recipe.fields?.find(field=>field.id==='logo');
+ if(logo)Object.assign(logo,{label:'Logo',type:'file',required:false,multiple:false,productKey:'logo'});
+ else (recipe.fields||= []).push({id:'logo',label:'Logo',type:'file',required:false,multiple:false,productKey:'logo'});
+ auth.authAfterTarget=spec.ready;
+ auth.auth={...(auth.auth||{}),probe:spec.origin+spec.path,ready:spec.ready,google:spec.google,...(spec.openLogin?{openLogin:spec.openLogin}:{})};
+ openForm.target='betterlaunch=submit-product';
+ openForm.siteAction='betterlaunch-open-form';
+ recipe.steps=output.map((step,index)=>({...step,line:index+1,phase:index<5?'authentication':'submission'}));
+ recipe.authBlocks=[{id:'betterlaunch-oauth',entryStepIds:[auth.id],authStepIds:recipe.steps.filter(step=>step.siteAction==='platform-auth-check').map(step=>step.id),afterStepId:openForm.id,afterTarget:spec.ready}];
+ recipe.betterLaunchWorkflowV2=true;
+ recipe.revision++;
+ return true;
 }

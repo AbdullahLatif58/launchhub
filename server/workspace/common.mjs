@@ -61,10 +61,12 @@ export function validateCanonicalProductDetails(details){
       if(typeof value!=='boolean'&&!(typeof value==='string'&&/^(true|false|yes|no|on|off|1|0)$/i.test(value)))fail(422,`${label} must be a boolean value.`);
       continue;
     }
-    if(['category','tags','platform_type','technology','repeater','language'].includes(field.component)){
+    if(['category','tags','multiselect','platform_type','technology','repeater','language'].includes(field.component)){
       if(!(typeof value==='string'||Array.isArray(value)&&value.length<=100&&value.every(item=>typeof item==='string')))fail(422,`${label} must be text or a list of text values.`);
+      if(field.component==='multiselect'&&Array.isArray(value)&&value.length>(field.maxItems||100))fail(422,`${label} accepts at most ${field.maxItems||100} values.`);
       continue;
     }
+    if(field.component==='select'&&typeof value==='string'&&value!==''&&field.options?.length&&!field.options.some(option=>option.value===value))fail(422,`Choose a supported ${label.toLowerCase()}.`);
     if(typeof value!=='string')fail(422,`${label} must be text.`);
     if(Number.isInteger(field.maxLength)&&value.length>field.maxLength)fail(422,`${label} must be at most ${field.maxLength} characters.`);
     if(Number.isInteger(field.minLength)&&value.trim().length>0&&value.trim().length<field.minLength)fail(422,`${label} must be at least ${field.minLength} characters.`);
