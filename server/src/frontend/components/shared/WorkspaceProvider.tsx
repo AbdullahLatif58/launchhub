@@ -17,7 +17,7 @@ export default function WorkspaceProvider({children}:{children:ReactNode}){
   const pendingConfirm=useRef<((answer:boolean)=>void)|null>(null);
   const confirm=useCallback((options:ConfirmOptions)=>new Promise<boolean>(resolve=>{pendingConfirm.current?.(false);pendingConfirm.current=resolve;setDialog(options)}),[]);
   const answerConfirm=useCallback((answer:boolean)=>{const resolve=pendingConfirm.current;pendingConfirm.current=null;setDialog(null);resolve?.(answer)},[]);
-  const connect=useCallback((force=false)=>{const time=Date.now();if(!extensionCredentials.current||connectionRequested.current&&!force&&time-connectionRequestedAt.current<10000||!force&&time-lastPing.current<7000)return;connectionRequested.current=true;connectionRequestedAt.current=time;lastPing.current=time;bridge('CONNECT_REQUEST',{baseUrl:location.origin})},[]);
+  const connect=useCallback((force=false)=>{const time=Date.now();if(!extensionCredentials.current||connectionRequested.current&&!force&&time-connectionRequestedAt.current<10000||!force&&time-lastPing.current<7000)return;connectionRequested.current=true;connectionRequestedAt.current=time;lastPing.current=time;bridge('CONNECT_REQUEST',{baseUrl:canonicalLocalOrigin(location.origin)})},[]);
   const refresh=useCallback(()=>{
     if(pathname==='/login'||pathname==='/signup')return Promise.resolve();
     if(refreshTask.current){refreshPending.current=true;return refreshTask.current;}
@@ -48,7 +48,7 @@ export default function WorkspaceProvider({children}:{children:ReactNode}){
       if(pending){pendingCommands.current.delete(String(e.data.requestId));if(e.data.ok)pending.resolve(e.data.result);else pending.reject(new Error(String(e.data.error||'Chrome could not confirm the command.')));}
       if(e.data.ok)void refresh();
     }else if(e.data.type==='CONNECT_KEY'){
-      try{if(!extensionCredentials.current)throw new Error('Sign in to LaunchHub before connecting Chrome.');const encryptedToken=await encryptExtensionToken(e.data.publicKey,JSON.stringify(extensionCredentials.current));bridge('CONNECT',{baseUrl:location.origin,encryptedToken});}
+      try{if(!extensionCredentials.current)throw new Error('Sign in to LaunchHub before connecting Chrome.');const encryptedToken=await encryptExtensionToken(e.data.publicKey,JSON.stringify(extensionCredentials.current));bridge('CONNECT',{baseUrl:canonicalLocalOrigin(location.origin),encryptedToken});}
       catch(error){connectionRequested.current=false;setToast((error as Error).message||'Chrome needs attention.');}
     }else if(e.data.type==='CONNECTED'){
       connectionRequested.current=false;
@@ -56,12 +56,12 @@ export default function WorkspaceProvider({children}:{children:ReactNode}){
       void refresh();
     }else if(e.data.type==='ERROR'){
       connectionRequested.current=false;
-      console.warn('[LaunchHub dispatch]',JSON.stringify({event:'extension_bridge_error',backendOrigin:location.origin,userId:dashboardScope.current.userId,workspaceId:dashboardScope.current.userId,runnerId:dashboardScope.current.runnerId,requestType:e.data.requestType||null,reason:String(e.data.error||'Chrome needs attention.')}));
+      console.warn('[LaunchHub dispatch]',JSON.stringify({event:'extension_bridge_error',backendOrigin:canonicalLocalOrigin(location.origin),userId:dashboardScope.current.userId,workspaceId:dashboardScope.current.userId,runnerId:dashboardScope.current.runnerId,requestType:e.data.requestType||null,reason:String(e.data.error||'Chrome needs attention.')}));
       setToast(String(e.data.error||'Chrome needs attention.'));
     }else if(e.data.type==='STATUS'){
       const expected=dashboardScope.current,originMismatch=canonicalLocalOrigin(String(e.data.baseUrl||''))!==canonicalLocalOrigin(location.origin),userMismatch=Boolean(expected.userId&&e.data.userId&&expected.userId!==e.data.userId),runnerMismatch=Boolean(expected.runnerId&&e.data.runnerId&&expected.runnerId!==e.data.runnerId);
       if(originMismatch||userMismatch||runnerMismatch){
-        console.warn('[LaunchHub dispatch]',JSON.stringify({event:'extension_scope_mismatch',dashboardOrigin:location.origin,extensionOrigin:e.data.baseUrl||null,dashboardUserId:expected.userId,extensionUserId:e.data.userId||null,dashboardWorkspaceId:expected.userId,extensionWorkspaceId:e.data.userId||null,dashboardRunnerId:expected.runnerId,extensionRunnerId:e.data.runnerId||null}));
+        console.warn('[LaunchHub dispatch]',JSON.stringify({event:'extension_scope_mismatch',dashboardOrigin:canonicalLocalOrigin(location.origin),extensionOrigin:e.data.baseUrl||null,dashboardUserId:expected.userId,extensionUserId:e.data.userId||null,dashboardWorkspaceId:expected.userId,extensionWorkspaceId:e.data.userId||null,dashboardRunnerId:expected.runnerId,extensionRunnerId:e.data.runnerId||null}));
         if(connectionRequested.current&&Date.now()-connectionRequestedAt.current>=10000)connectionRequested.current=false;
         if(!connectionRequested.current&&expected.userId){
           connectionRequested.current=true;connectionRequestedAt.current=Date.now();lastPing.current=Date.now();

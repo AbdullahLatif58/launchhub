@@ -34,8 +34,8 @@ import {configureNoonlaunch,patchNoonlaunchSession} from './platforms/adapters/s
 import {configureShipgrowth,patchShipgrowthAuth} from './platforms/adapters/sites/shipgrowth.mjs';
 import {patchFindasaas,patchFindasaasSubmission} from './platforms/adapters/sites/findasaas.mjs';
 
-import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflow,stripBetterLaunchOriginalSubmit} from './platforms/adapters/sites/submission-platforms.mjs';
-import {fixBetterLaunchFinalAction,fixDirectreeSharedGoogleAuth,fixFindasaasAuthRecovery,configureCurateclickFreeSlots} from './platforms/adapters/sites/targeted-workflow-fixes.mjs';
+import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflow,fixBetterLaunchWorkflowV224,stripBetterLaunchOriginalSubmit} from './platforms/adapters/sites/submission-platforms.mjs';
+import {fixBetterLaunchFinalAction,fixDirectreeSharedGoogleAuth,fixFindasaasAuthRecovery,configureCurateclickFreeSlots,fixOpenHuntsSubmission,fixSubmissionExecutionV1} from './platforms/adapters/sites/targeted-workflow-fixes.mjs';
 
 export const VERSION = '2.1.0';
 const COMPILER_VERSION = 2;
@@ -58,7 +58,7 @@ function cleanDetails(details) {
   if (!object(details)) return undefined;
   // Restrict diagnostic payloads; never echo supplied form values, tokens or file bytes.
   const result = {};
-  for (const key of ['reason','target','operation','evidence','title','note','selector','result','fileCount','handledBy','pending','sourceLine','op','manual','authSkipped','authSkippedVerified','authStepId','valueVerified','uncertain','dispatched','uploadAssigned','uploadPersistenceVerified','inputReplaced','code','targetLabel','transport','nextTarget','automaticResume','tabIndex','selectedRecordedTab','lastSelectionTarget','lastSelectionLabel','lastSelectionVerified','nativePickerClosed','selectionVerified','recordedOption','selectionObserved','optionMenuClosed','completedCount','failedStepNumber','screenshot','confirmationText','receiptType','firstSaveRejected','outcome','requiredAction','googleEmail','logoPreviewVerified','confirmationDialogReady','logoApplied','logoValidationClear','logoChecklistChecked','confirmationVerified','alreadyApplied','alreadyPending','requestedWhileActive','mayHavePartiallyCompleted']) {
+  for (const key of ['reason','target','operation','evidence','title','note','selector','result','fileCount','handledBy','pending','sourceLine','op','manual','authSkipped','authSkippedVerified','authStepId','valueVerified','uncertain','dispatched','uploadAssigned','uploadPersistenceVerified','inputReplaced','code','targetLabel','transport','nextTarget','automaticResume','tabIndex','selectedRecordedTab','lastSelectionTarget','lastSelectionLabel','lastSelectionVerified','nativePickerClosed','selectionVerified','recordedOption','selectionObserved','optionMenuClosed','completedCount','failedStepNumber','screenshot','confirmationText','receiptType','firstSaveRejected','outcome','requiredAction','googleEmail','logoPreviewVerified','confirmationDialogReady','logoApplied','logoValidationClear','logoChecklistChecked','confirmationVerified','alreadyApplied','alreadyPending','requestedWhileActive','mayHavePartiallyCompleted','freeSlotsAvailable','scheduledWeek']) {
     const value = details[key];
     if (typeof value === 'string') result[key] = value.slice(0, key === 'screenshot' ? 2_000_000 : 4000);
     else if (typeof value === 'number' || typeof value === 'boolean') result[key] = value;
@@ -550,13 +550,43 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       }
     });
   }
+  if(seed&&Object.values(store.data.recipes).some(recipe=>!recipe.archived&&recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchWorkflowV224)){
+    try{await writeFile(join(store.directory,'store.before-betterlaunch-google-auth-v224.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+    catch(error){if(error.code!=='EEXIST')throw error;}
+    await store.mutate(data=>{
+      for(const recipe of Object.values(data.recipes)){
+        if(recipe.archived||recipe.formProfile!=='betterlaunch-submission'||recipe.betterLaunchWorkflowV224)continue;
+        const previous=copy(recipe);
+        if(!fixBetterLaunchWorkflowV224(recipe))continue;
+        data.recipeVersions||={};
+        data.recipeVersions[`${recipe.id}:${previous.revision}`]||=previous;
+        recipe.updatedAt=now();
+        for(const run of Object.values(data.runs))if(run.recipeId===recipe.id&&!terminal.has(run.status)){
+          run.requiresRestart=true;run.status='paused';run.control='pause';run.pauseReason='recording-upgrade';
+          run.lastError='BetterLaunch recording changed. Check the website before starting a new submission.';
+          appendInfo(run,run.lastError);
+        }
+      }
+    });
+  }
   const hasScopedWorkflowUpdate=Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(
     recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchVerifiedFinalV221||
     recipe.formProfile==='findasaas-v150'&&!recipe.findasaasAuthRecoveryV221||
     new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeSharedGoogleV221||
-    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='curateclick.com'&&!recipe.curateclickFreeSlotsV221
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='curateclick.com'&&!recipe.curateclickFreeSlotsV221||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='openhunts.com'&&!recipe.openHuntsSubmissionV1||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeExecutionV1||
+    ['noonlaunch.com','tinystartups.com','tinylaunch.com','trylaunch.ai'].includes(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase())&&!recipe.submissionExecutionV1
   ));
   if(seed&&hasScopedWorkflowUpdate){
+    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeExecutionV1||['noonlaunch.com','tinystartups.com','tinylaunch.com','trylaunch.ai'].includes(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase())&&!recipe.submissionExecutionV1))){
+      try{await writeFile(join(store.directory,'store.before-submission-execution-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+      catch(error){if(error.code!=='EEXIST')throw error;}
+    }
+    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='openhunts.com'&&!recipe.openHuntsSubmissionV1)){
+      try{await writeFile(join(store.directory,'store.before-openhunts-submission-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+      catch(error){if(error.code!=='EEXIST')throw error;}
+    }
     try{await writeFile(join(store.directory,'store.before-targeted-platform-workflows-v2.2.1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
     catch(error){if(error.code!=='EEXIST')throw error;}
     await store.mutate(data=>{
@@ -564,7 +594,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       for(const recipe of Object.values(data.recipes)){
         if(recipe.archived)continue;
         const previous=copy(recipe);
-        const changed=fixBetterLaunchFinalAction(recipe)||fixFindasaasAuthRecovery(recipe)||fixDirectreeSharedGoogleAuth(recipe)||configureCurateclickFreeSlots(recipe);
+        const changed=fixBetterLaunchFinalAction(recipe)||fixFindasaasAuthRecovery(recipe)||fixDirectreeSharedGoogleAuth(recipe)||configureCurateclickFreeSlots(recipe)||fixOpenHuntsSubmission(recipe)||fixSubmissionExecutionV1(recipe);
         if(!changed)continue;
         data.recipeVersions||={};
         data.recipeVersions[`${recipe.id}:${previous.revision}`]||=previous;
@@ -702,7 +732,8 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
     try {
       const validHosts = new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);
       check(validHosts.has(req.headers.host),403,'This server only accepts its local address.');
-      const baseUrl = `http://${req.headers.host}`;
+      const requestHost=String(req.headers.host||'');
+      const baseUrl = `http://${requestHost.replace(/^localhost(?=:|$)/i,'127.0.0.1')}`;
       const url = new URL(req.url,baseUrl);
       const origin = req.headers.origin;
       const extensionOrigin = origin && /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
@@ -1214,7 +1245,16 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           if (Number.isInteger(body.tabId)) run.tabId=body.tabId;
           run.events.push({eventId:body.eventId,index,kind:body.kind,message:safeText(body.message),url:safeText(body.url,2000),details:cleanDetails(body.details),at:now()});
           run.updatedAt=now();return run;
-        });if(run.queueJobId)await (await getWorkspace()).heartbeat(run.id,extensionAccount?.id||run.ownerUserId,run.cursor,{resume:run.status==='running',runnerId:extensionAccount?.runnerId||run.runnerId});if(terminal.has(run.status))credentials.clear(run.id);if(body.kind==='step_completed'&&body.details?.op==='auth'&&run.platformAccountId&&extensionAccount?.id===run.ownerUserId)await platformAccounts?.setStatus(extensionAccount.id,run.platformAccountId,'verified').catch(()=>{});return json(res,runResponse(run));
+        });
+        if(body.kind==='failed'&&['NO_FREE_SLOT','OPENHUNTS_SLOT_DETECTION'].includes(body.details?.code)&&new URL(run.origin||'').hostname.replace(/^www\./,'')==='openhunts.com'){
+          const noSlots=body.details.code==='NO_FREE_SLOT';
+          if(noSlots)await store.mutate(data=>{const recipe=data.recipes[run.recipeId];if(recipe){recipe.freeSlots='no';recipe.freeSlotsMessage='No free slots currently available.';recipe.updatedAt=now();}});
+          if(run.queueJobId)await (await getWorkspace()).attention(run.queueJobId,noSlots?'No free slots currently available.':'OpenHunts free-slot detection failed. Review the dropdown state before retrying.');
+        }else{
+          if(body.kind==='step_completed'&&body.details?.freeSlotsAvailable===true&&new URL(run.origin||'').hostname.replace(/^www\./,'')==='openhunts.com')await store.mutate(data=>{const recipe=data.recipes[run.recipeId];if(recipe){recipe.freeSlots='yes';recipe.freeSlotsMessage=null;recipe.updatedAt=now();}});
+          if(run.queueJobId)await (await getWorkspace()).heartbeat(run.id,extensionAccount?.id||run.ownerUserId,run.cursor,{resume:run.status==='running',runnerId:extensionAccount?.runnerId||run.runnerId});
+        }
+        if(terminal.has(run.status))credentials.clear(run.id);if(body.kind==='step_completed'&&body.details?.op==='auth'&&run.platformAccountId&&extensionAccount?.id===run.ownerUserId)await platformAccounts?.setStatus(extensionAccount.id,run.platformAccountId,'verified').catch(()=>{});return json(res,runResponse(run));
       }
       const controlMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/control$/);
       if (controlMatch && method==='POST') {

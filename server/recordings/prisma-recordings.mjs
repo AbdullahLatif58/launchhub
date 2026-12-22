@@ -61,6 +61,8 @@ export async function syncRecordingToPrisma(prisma, recipe) {
     success: recipe.success ?? null,
     seeded: recipe.seeded ?? null,
     submissionPlatform: recipe.submissionPlatform ?? null,
+    freeSlots: recipe.freeSlots ?? null,
+    freeSlotsMessage: recipe.freeSlotsMessage ?? null,
   };
 
   let validSourceId = null;

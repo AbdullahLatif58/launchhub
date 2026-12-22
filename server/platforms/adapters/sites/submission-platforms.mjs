@@ -3,6 +3,7 @@ import {
  SIDEPROJECTORS_PROJECT_TYPES,
  TRYLAUNCH_LAUNCH_TYPES,
 } from '../../../src/config/platform-product-fields/index.mjs';
+import {createHash} from 'node:crypto';
 
 const options = labels => (Array.isArray(labels)?labels:labels.split('|')).map(label=>({label,value:label}));
 export const BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT='xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button';
@@ -31,9 +32,12 @@ const wait=(target,milliseconds=30000)=>({op:'wait',target,milliseconds});
 const publish=(target,receiptTarget)=>click(target,{siteAction:'confirmed-submit',receiptTarget});
 const review=(target,reason)=>({op:'wait',target,siteAction:'website-review',reason});
 const targetReceipt='platform=receipt';
+export const BETTERLAUNCH_LOGIN_BUTTON_XPATH='xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button';
+const BETTERLAUNCH_LOGIN_BUTTON_COMMAND=`uiv.page.click('${BETTERLAUNCH_LOGIN_BUTTON_XPATH}');`;
+const BETTERLAUNCH_SKIPPED_LOGO_WAIT='Automatically skipped the obsolete BetterLaunch logo form wait.';
 const tryCategories='Productivity|Engineering & Development|Design & Creative|Finance|Social & Community|Marketing & Sales|Health & Fitness|Travel|Platforms|Product add-ons|AI Agents|Web3|LLMs|Physical Products|Voice AI Tools|Ecommerce|No-code Platforms|Data analysis tools';
 const tryLanguages='English|Spanish|French|German|Italian|Portuguese|Dutch|Russian|Chinese|Japanese|Korean|Arabic|Hindi|Turkish|Polish|Swedish|Danish|Finnish|Norwegian|Czech|Thai|Vietnamese|Indonesian|Malay|Hebrew|Ukrainian|Greek|Romanian|Hungarian|Bulgarian';
-const openCategories='APIs & Integrations|AR/VR|Artificial Intelligence|Blockchain & Crypto|Business Analytics|CMS & No-Code|Data Science & Analytics|Databases|Design Tools|Developer Tools|DevOps & Cloud|E-commerce|Education Tech|Finance & FinTech|Gaming Tech|Graphics & Illustration|Green Tech|Hardware|Health Tech|Internet of Things (IoT)|Machine Learning|Marketing Tools|Mobile Development|Natural Language Processing|Open Source|Platforms|Productivity|Prototyping|Robotics|SaaS|Sales Tools|Security|Serverless|Testing & QA|UI/UX';
+const openCategories='APIs & Integrations|AR/VR|Artificial Intelligence|Blockchain & Crypto|Business Analytics|CMS & No-Code|Data Science & Analytics|Databases|Design Tools|Developer Tools|DevOps & Cloud|E-commerce|Education Tech|Finance & FinTech|Gaming Tech|Graphics & Illustration|Green Tech|Hardware|Health Tech|Internet of Things (IoT)|Machine Learning|Marketing Tools|Mobile Development|Natural Language Processing|Open Source|Platforms|Productivity|Prototyping|Robotics|SaaS|Sales Tools';
 const tinyCategories='Finance & FinTech|HR & Recruitment|Marketing & Sales|Startup & Small Business|Education & Learning|Health & Wellness|Home & Living|Productivity|E-commerce|Logistics & Delivery|Retail Tech|Design & Art|Gaming|Music & Audio|Video & Content Creation|AI & Machine Learning|Developer Tools|SaaS & Tools|Social Media|Travel & Tourism|Community & Networking|Side Projects & Hacks|Real Estate & PropTech|Legal & Compliance|Healthcare & MedTech|DIY & Makers|Mobility & Transportation|Beta & Early Access|Web3 & Blockchain|Nonprofit Tools';
 const startupCategories='AI & ML|Analytics|Design|Developer Tools|DevOps|E-Commerce|Education|Finance|Gaming|Health|HR Tech|Marketing|Productivity|Social|Other';
 
@@ -46,41 +50,37 @@ export const submissionPlatforms = [
 
   ready:'betterlaunch=products',openLogin:'betterlaunch=login-entry',google:'betterlaunch=google-signup',
   signup:'/sign-up',
-  loginEntry:{op:'click',target:'betterlaunch=login-entry',recordedTarget:'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]',fallbackTargets:['xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]'],siteAction:'betterlaunch-login-entry',recordedCommand:"uiv.page.click('xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]');"},
+  loginEntry:{id:'betterlaunch-login-entry',op:'click',target:BETTERLAUNCH_LOGIN_BUTTON_XPATH,recordedTarget:BETTERLAUNCH_LOGIN_BUTTON_XPATH,fallbackTargets:['betterlaunch=login-entry'],siteAction:'betterlaunch-login-entry',recordedCommand:BETTERLAUNCH_LOGIN_BUTTON_COMMAND},
 
-  fields:[url(),logo()],
+  fields:[url(),logo(false)],
 
   steps:[
-    click('betterlaunch=submit-product',{siteAction:'betterlaunch-open-form'}),
+    {id:'betterlaunch-s5',...click('betterlaunch=submit-product',{siteAction:'betterlaunch-open-form'})},
 
-    fill('website',
+    {id:'betterlaunch-s6',...fill('website',
       'xpath=/html/body/main/div/div/form/div/div/div/div/input'),
+    },
 
-    {op:'wait', milliseconds:5000},
+    {id:'betterlaunch-s7',op:'wait', milliseconds:5000},
 
-    click('xpath=/html/body/main/div/div/form/div/div/div/div/button/span'),
+    {id:'betterlaunch-s8',...click('xpath=/html/body/main/div/div/form/div/div/div/div/button/span')},
 
-    {op:'wait', milliseconds:30000},
+    {id:'betterlaunch-s9',op:'wait', milliseconds:30000},
 
-    {...upload('logo','id=logo-upload'),siteAction:'betterlaunch-logo-upload'},
+    {id:'betterlaunch-logo-upload',...upload('logo','id=logo-upload'),siteAction:'betterlaunch-logo-upload'},
+    {op:'log',id:'betterlaunch-s10',message:BETTERLAUNCH_SKIPPED_LOGO_WAIT},
 
-    {...wait('betterlaunch=logo-confirm',20000),siteAction:'betterlaunch-logo-dialog',fieldId:'logo',valueSource:'client'},
+    {id:'betterlaunch-s11',...click('xpath=/html/body/main/div/div/form/div[2]/div/button')},
 
-    click('betterlaunch=logo-confirm',{siteAction:'betterlaunch-logo-confirm',fieldId:'logo',valueSource:'client'}),
+    {id:'betterlaunch-s12',op:'wait', milliseconds:5000},
 
-    wait('xpath=/html/body/main/div/div/form/div[2]/div/button',120000),
+    {id:'betterlaunch-s13',...click("xpath=//button[contains(normalize-space(.),'Earliest open free slot')]")},
 
-    click('xpath=/html/body/main/div/div/form/div[2]/div/button'),
+    {id:'betterlaunch-s14',op:'wait', milliseconds:5000},
 
-    {op:'wait', milliseconds:5000},
+    {id:'betterlaunch-s15',...click("xpath=//button[normalize-space(.)='Launch for free']")},
 
-    click("xpath=//button[contains(normalize-space(.),'Earliest open free slot')]"),
-
-    {op:'wait', milliseconds:5000},
-
-    click("xpath=//button[normalize-space(.)='Launch for free']"),
-
-    publish(BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT,targetReceipt),
+    {id:'betterlaunch-s16',...publish(BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT,targetReceipt)},
   ],
  },
  {
@@ -103,9 +103,9 @@ export const submissionPlatforms = [
    upload('logo','upload=Product Icon'),upload('cover','upload=Hero Image'),upload('screenshots','upload=Screenshots (3-6 images)'),
    fill('demoVideo','input=https://youtube.com/watch?v=...|Demo Video URL (Optional)'),
    click(next),wait('role=heading:Product Details'),fill('description'),
-   pick('categories','id=description'),pick('platforms','id=description'),
+   pick('categories','input=Categories',{kind:'within'}),pick('platforms','input=Platforms',{kind:'within'}),
    pick('tags','input=Search tags, e.g. SEO',{search:true}),fill('slug'),fill('couponCode'),fill('couponDescription'),
-   pick('buildStack','input=Search tech, e.g. Next.js, Supabase',{search:true,allowCustom:true}),pick('languages','id=description'),
+   pick('buildStack','input=Search tech, e.g. Next.js, Supabase',{search:true,allowCustom:true}),pick('languages','input=Languages',{kind:'within'}),
    click(next),wait('role=heading:Choose Your Plan'),
    pick('plan','role=heading:Choose Your Plan',{kind:'card'}),{...click(next),paidChoice:'plan'},wait('role=heading:Review & Submit'),
    publish('role=button:Submit to Launch','any=platform=try-receipt||platform=receipt'),
@@ -138,7 +138,7 @@ export const submissionPlatforms = [
  },
  {
   id:'openhunts',name:'OpenHunts',origin:'https://openhunts.com',path:'/projects/submit',
-  ready:'any=id=url-analyzer-input||input=Project Name',signup:'/sign-up',methods:['google','email-password'],
+  ready:'any=id=url-analyzer-input||input=Project Name',signup:'/sign-up',openLogin:'xpath=/html/body/div[2]/div/main/div/div/div/div/div/div[2]/form/button',methods:['google','email-password'],
   fields:[
    url(),field('name','Project name'),field('tagline','Tagline'),field('description','Description','textarea'),
    multi('categories','Categories',openCategories,3),multi('platforms','Platforms','Web|Mobile|Desktop|API|Other',5),
@@ -148,9 +148,14 @@ export const submissionPlatforms = [
    fill('website','id=url-analyzer-input'),click('role=button:Analyze|Analyze URL|Analyze Website|Autofill|Get project info'),
    wait('input=Project Name'),fill('name','input=Project Name'),fill('tagline','input=Tagline'),
    fill('description','any=input=Description||css=main [contenteditable="true"]'),
-   pick('categories','input=Project Name'),pick('platforms','input=Project Name'),pick('pricing','input=Project Name'),
+   {...pick('categories','openhunts=categories',{kind:'openhunts-category'}),siteAction:'openhunts-categories'},
+   {...pick('platforms','openhunts=platforms',{kind:'openhunts-platform'}),siteAction:'openhunts-platforms'},
+   {...pick('pricing','openhunts=pricing',{kind:'openhunts-pricing'}),siteAction:'openhunts-pricing'},
+   {op:'wait',target:'openhunts=validated-next',milliseconds:30000,siteAction:'openhunts-verify-details'},
    fill('twitter','input=Twitter / X|https://x.com/username'),fill('github','input=GitHub|https://github.com/username'),
-   publish('role=button:Submit Project|Submit a Project|Submit',targetReceipt),
+   click('openhunts=advance-scheduling',{siteAction:'openhunts-advance-scheduling'}),
+   click('openhunts=free-week-trigger',{siteAction:'free-slot-scan'}),
+   publish('xpath=/html/body/div[2]/div/main/div/form/div/div[2]/div/div[3]/button[2]',targetReceipt),
   ],
  },
  {
@@ -164,7 +169,7 @@ export const submissionPlatforms = [
   ],
   steps:[
    fill('website','input=Your startup’s URL|yourstartup.com'),click(next),
-   fill('name','input=Name'),fill('tagline','input=Tagline'),pick('category','input=Name'),
+   fill('name','input=Name'),fill('tagline','input=Tagline'),pick('category','input=Category',{kind:'within'}),
    fill('feature1','input=e.g. Works offline'),fill('feature2','input=e.g. No account needed'),fill('feature3','input=e.g. Exports to Figma'),
    fill('description','input=A longer description|A paragraph for the listing page. Who it is for, what it replaces, why you built it.'),
    fill('email','input=Your email|Email'),
@@ -207,9 +212,9 @@ export function configureSubmissionPlatform(recipe,spec) {
  const fields=spec.fields.map(f=>({...f,...(['name','website','description','tagline','logo','cover','screenshots','email','metaTitle','metaDescription'].includes(f.id)?{productKey:f.id}:{})}));
  const methods=spec.methods||['google'];
  const probe={op:'goto',url:address};
- const auth={op:'auth',siteAction:'platform-auth',target:spec.google||'platform=google',authBlockId:spec.id+'-oauth',authAfterTarget:spec.ready,
+ const auth={...(spec.id==='betterlaunch'?{id:'betterlaunch-s2'}:{}),op:'auth',siteAction:'platform-auth',target:spec.google||'platform=google',authBlockId:spec.id+'-oauth',authAfterTarget:spec.ready,
   auth:{probe:address,ready:spec.ready,google:spec.google||'platform=google',...(spec.openLogin?{openLogin:spec.openLogin}:{}),...(spec.signup?{signup:spec.origin+spec.signup}:{})}};
- const checks=['account','continue'].map(kind=>({op:'auth',target:'google='+kind,siteAction:'platform-auth-check',authAfterTarget:spec.ready}));
+ const checks=['account','continue'].map((kind,index)=>({...(spec.id==='betterlaunch'?{id:`betterlaunch-s${index+3}`} : {}),op:'auth',target:'google='+kind,siteAction:'platform-auth-check',authAfterTarget:spec.ready}));
  const authIndex=spec.loginEntry?2:1,authSequence=[...(spec.loginEntry?[spec.loginEntry]:[]),auth,...checks];
  const steps=[probe,...authSequence,...spec.steps].map((step,index)=>({
   id:spec.id+'-s'+(index+1),line:index+1,phase:index<authIndex+3?'authentication':'submission',...step,
@@ -219,7 +224,11 @@ export function configureSubmissionPlatform(recipe,spec) {
   signinMethods:methods,signinRequired:true,allowedOrigins:[spec.origin,spec.origin.includes('www.')?spec.origin.replace('www.',''):spec.origin.replace('://','://www.')],
   authBlocks:[{id:spec.id+'-oauth',entryStepIds:[steps[authIndex].id],authStepIds:steps.slice(authIndex+1,authIndex+3).map(s=>s.id),afterStepId:steps[authIndex+3].id,afterTarget:spec.ready}],
   submissionPlatform:true});
- if(spec.id==='betterlaunch')recipe.betterLaunchWorkflowV2=true;
+ if(spec.id==='betterlaunch'){
+  recipe.betterLaunchWorkflowV2=true;
+  recipe.betterLaunchWorkflowV224=true;
+  recipe.executionChecksum=createHash('sha256').update(JSON.stringify(recipe.steps)).digest('hex');
+ }
  recipe.revision++;
 }
 
@@ -233,13 +242,13 @@ export function fixBetterLaunchWorkflow(recipe) {
  const originalFinalSubmit=steps.find(step=>step.id==='betterlaunch-s17'&&step.op==='click'&&step.target===BETTERLAUNCH_ORIGINAL_FINAL_SUBMIT);
  if(!auth||!openForm||!originalLogoInsertionPoint||!originalFinalSubmit||steps.filter(step=>step.id==='betterlaunch-s17').length!==1)return false;
  const loginEntry={...structuredClone(spec.loginEntry),id:'betterlaunch-login-entry'};
- const logoSteps=spec.steps.filter(step=>['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm'].includes(step.siteAction)).map((step,index)=>({...structuredClone(step),id:['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm'][index]}));
- if(logoSteps.length!==3)return false;
+ const logoSteps=spec.steps.filter(step=>step.siteAction==='betterlaunch-logo-upload'||step.id==='betterlaunch-s10').map(step=>structuredClone(step));
+ if(logoSteps.length!==2)return false;
  const output=[];
  for(const step of steps){
   if(step===originalFinalSubmit)continue;
   if(step===auth)output.push(loginEntry);
-  if(step===originalLogoInsertionPoint)output.push(...logoSteps);
+  if(step===originalLogoInsertionPoint){output.push(...logoSteps);continue;}
   output.push(step);
  }
  const logo=recipe.fields?.find(field=>field.id==='logo');
@@ -252,6 +261,37 @@ export function fixBetterLaunchWorkflow(recipe) {
  recipe.steps=output.map((step,index)=>({...step,line:index+1,phase:index<5?'authentication':'submission'}));
  recipe.authBlocks=[{id:'betterlaunch-oauth',entryStepIds:[auth.id],authStepIds:recipe.steps.filter(step=>step.siteAction==='platform-auth-check').map(step=>step.id),afterStepId:openForm.id,afterTarget:spec.ready}];
  recipe.betterLaunchWorkflowV2=true;
+ recipe.betterLaunchWorkflowV224=true;
+ recipe.executionChecksum=createHash('sha256').update(JSON.stringify(recipe.steps)).digest('hex');
+ recipe.revision++;
+ return true;
+}
+
+/** Remove only BetterLaunch's original logo-dialog wait and duplicate click. */
+export function fixBetterLaunchWorkflowV224(recipe) {
+ if(!recipe||recipe.formProfile!=='betterlaunch-submission'||recipe.betterLaunchWorkflowV224||new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()!=='betterlaunch.co')return false;
+ const steps=recipe.steps||[];
+ const loginEntry=steps.find(step=>step.siteAction==='betterlaunch-login-entry'||step.id==='betterlaunch-login-entry');
+ const upload=steps.find(step=>step.siteAction==='betterlaunch-logo-upload'||step.id==='betterlaunch-logo-upload');
+ const confirmationWait=steps.find(step=>step.id==='betterlaunch-logo-dialog');
+ const duplicateConfirmation=steps.find(step=>step.id==='betterlaunch-logo-confirm');
+ const preservedStep14=steps.find(step=>step.id==='betterlaunch-s10');
+ if(steps.length===18&&!confirmationWait&&!duplicateConfirmation){
+  if(!loginEntry)return false;
+  Object.assign(loginEntry,structuredClone(submissionPlatforms.find(item=>item.id==='betterlaunch').loginEntry));
+  recipe.betterLaunchWorkflowV2=true;recipe.betterLaunchWorkflowV224=true;
+  recipe.executionChecksum=createHash('sha256').update(JSON.stringify(recipe.steps)).digest('hex');recipe.revision++;
+  return true;
+ }
+ if(steps.length!==20||!loginEntry||!upload||!confirmationWait||!duplicateConfirmation||!preservedStep14||
+   steps.indexOf(upload)!==10||steps.indexOf(confirmationWait)!==11||steps.indexOf(duplicateConfirmation)!==12||steps.indexOf(preservedStep14)!==13)return false;
+ Object.assign(loginEntry,structuredClone(submissionPlatforms.find(item=>item.id==='betterlaunch').loginEntry));
+ recipe.steps=steps.filter(step=>step!==confirmationWait&&step!==duplicateConfirmation)
+   .map((step,index)=>({...step,line:index+1,phase:index<5?'authentication':'submission'}));
+ if(recipe.steps.length!==18)throw new Error(`BetterLaunch update produced ${recipe.steps.length} steps instead of 18.`);
+ recipe.betterLaunchWorkflowV2=true;
+ recipe.betterLaunchWorkflowV224=true;
+ recipe.executionChecksum=createHash('sha256').update(JSON.stringify(recipe.steps)).digest('hex');
  recipe.revision++;
  return true;
 }

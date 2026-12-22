@@ -12,13 +12,14 @@ export function patchNoonlaunchSession(recipe) {
  const s = recipe.steps;
  if (s.length !== 27 || s[3].op !== 'auth' || s[4].op !== 'auth') return false;
  const ready = 'noonlaunch=product-website';
- for (const [index, target] of [[1, 'noonlaunch=login'], [2, 'role=link:Continue with Google'], [3, 'google=account'], [4, 'google=continue']]) {
+ for (const [index, target] of [[1, 'linkText=Login'], [2, 'linkText=Continue with Google'], [3, 'google=account'], [4, 'google=continue']]) {
   const step = s[index];
-  Object.assign(step, {op:'auth', recordedTarget:step.target, target, authAfterTarget:ready, siteAction:index===1?'platform-auth':'platform-auth-check'});
+  const siteAction=index===1?'platform-login-entry':index===2?'platform-google-entry':'platform-auth-check';
+  Object.assign(step, {op:index<=2?'click':'auth', recordedTarget:step.target, target, authAfterTarget:'noonlaunch=session', siteAction});
   delete step.authEntry;
  }
  recipe.signinMethods=['google'];
- s[1].auth = {initialProbe:true, probe:'https://noonlaunch.com/submit', ready, google:'platform=google'};
+ s[3].auth = {initialProbe:true, probe:'https://noonlaunch.com/submit', ready:'noonlaunch=session', google:'platform=google', openLogin:'linkText=Login'};
  for (const block of recipe.authBlocks) block.afterTarget = ready;
  Object.assign(s[5], {op:'wait', target:ready});
  delete s[5].siteAction;
