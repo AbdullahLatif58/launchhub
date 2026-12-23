@@ -65,6 +65,14 @@ test('site reset of a controlled input is detected',()=>withDOM(({Input})=>{
   assert.equal(pageTask({mode:'fill',target:'id=name',value:'Customer product'}).ok,false);
 }));
 
+test('URL fields accept browser-added https prefixes and normalized trailing slashes',()=>withDOM(({Input})=>{
+  const el=new Input('website','url');el.value='https://tinystartups.com/';
+  assert.equal(pageTask({mode:'verifyValue',target:'id=website',value:'tinystartups.com',type:'url'}).ok,true);
+  assert.equal(pageTask({mode:'verifyValue',target:'id=website',value:'https://tinystartups.com',type:'url'}).ok,true);
+  el.value='https://other.test/';
+  assert.equal(pageTask({mode:'verifyValue',target:'id=website',value:'tinystartups.com',type:'url'}).ok,false);
+}));
+
 test('selectOption requires the actual option label or value',()=>withDOM(({Select})=>{
   const el=new Select('pricing',[{value:'free',textContent:'Free',selected:false},{value:'paid',textContent:'Paid',selected:false}]);
   assert.equal(pageTask({mode:'select',target:'id=pricing',value:'Paid'}).ok,true);

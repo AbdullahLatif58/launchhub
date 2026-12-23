@@ -3,6 +3,8 @@ import {createApiClient} from '../api/client.js';
 import {CHECKPOINT_KEY,USER_KEY,loadConnection,clearConnection,connectionFor,saveConnection} from '../auth/session.js';
 import {createCredentialRequest,openCredentialEnvelope,openSealedValue} from '../auth/credential-transport.js';
 import {findAuthenticatedSiteTarget} from '../auth/site-readiness.js';
+import {DEFAULT_AUTH_POLICY,isTerminalAuthState} from '../auth/state-machine.js';
+import {GOOGLE_ORIGIN} from '../shared/google.js';
 
 const VERSION = chrome.runtime.getManifest().version;
 const terminal = new Set(['completed','verified','pending_verification','cancelled','skipped']);
@@ -93,7 +95,7 @@ function authorizedDashboardOrigin(value){
 async function checkpoint(patch) {
   const previous = (await chrome.storage.local.get(CHECKPOINT_KEY))[CHECKPOINT_KEY] || {};
   const next = {...previous, ...patch, userId:config?.userId||cachedUser?.id||null,runnerId:config?.runnerId||null,tabId: driver.currentTabId,
-    tabIds: [...driver.owned], tabOrder: [...driver.tabOrder], selectedTabId: driver.selectedTabId,
+    tabIds: [...driver.owned],tabOrder:[...driver.tabOrder],authTabIds:[...driver.authTabIds],platformTabId:driver.platformTabId,authReturnTabId:driver.authReturnTabId,selectedTabId:driver.selectedTabId,
     updatedAt: new Date().toISOString()};
   runnerCheckpoint=next;
   await chrome.storage.local.set({[CHECKPOINT_KEY]: next});
@@ -140,6 +142,32 @@ async function event(runId, kind, index, message, details = {}) {
   }});
 }
 
+async function setAuthState(run,state,{reason=null,provider=null,evidence=null,verifiedTarget=null}={}){
+  const runId=active?.runId;if(!runId)return null;
+  if(active.authState?.state==='AUTH_SUCCESS')return active.authState;
+  const transitionId=crypto.randomUUID().replace(/-/g,'');
+  const reasons=new Set(['account','consent','verification','callback','session','user','timeout','cancelled','provider','unknown']);
+  const safeReason=reasons.has(reason)?reason:reason==='auth'?'user':'unknown';
+  const safeProvider=['google','email-password'].includes(provider)?provider:null;
+  const response=await api(`/api/runs/${encodeURIComponent(runId)}/auth/state`,{method:'POST',body:{transitionId,state,reason:safeReason,provider:safeProvider,evidence,verifiedTarget}});
+  active.authState=response.authState;
+  await checkpoint({authState:response.authState});
+  dispatchLog('auth_state_changed',{runId,state:response.authState?.state,reason:response.authState?.reason,provider:response.authState?.provider,attempt:response.authState?.attempt});
+  return response.authState;
+}
+async function ensureAuthRequired(run){
+  if(!active.authState||active.authState.state==='AUTH_INITIALIZING')await setAuthState(run,'AUTH_CHECKING_SESSION',{reason:'session'});
+  if(active.authState?.state==='AUTH_CHECKING_SESSION')await setAuthState(run,'AUTH_REQUIRED',{reason:'session'});
+}
+
+function authWaitingState(reason,googleState){
+  if(reason==='verification'||googleState?.stage==='verification')return 'AUTH_WAITING_FOR_VERIFICATION';
+  if(googleState?.stage==='consent'||googleState?.kind==='consent'||googleState?.kind==='continue')return 'AUTH_WAITING_FOR_CONSENT';
+  if(googleState?.stage==='account'||googleState?.kind==='account')return 'AUTH_WAITING_FOR_ACCOUNT';
+  if(reason==='auth'||googleState?.stage==='redirect')return 'AUTH_WAITING_FOR_REDIRECT';
+  return 'AUTH_WAITING_FOR_VERIFICATION';
+}
+
 function unwrapRun(value) { return value?.run || value; }
 async function getRun(runId) { return unwrapRun(await api(`/api/runs/${encodeURIComponent(runId)}`)); }
 
@@ -151,6 +179,7 @@ async function controlServer(runId, action, resolution, expectedIndex) {
 
 function checkStop() {
   if (active?.restartRequired) throw new RunnerError('This saved run uses an older recording snapshot. Start a new run with the saved product data.', 'REQUIRES_RESTART');
+  if(active?.skipRequested)throw new RunnerError('The current step was skipped.','STEP_SKIPPED');
   if (active?.cancel) throw new RunnerError('Run cancelled.', 'CANCELLED');
   if (active?.pause && !active.inFlight) throw new RunnerError('Run paused.', 'PAUSED');
 }
@@ -188,8 +217,9 @@ async function fetchAsset(value,runId) {
 async function tryGoogleSignin(run,index) {
   const signin=run.signin || {};
   const step=run.steps[index];
-  if(signin.method!=='google' || !signin.email || !active || !step || !(step.authBlockId || step.op==='auth')) return false;
-  if(active.authGateOrigin!==driver.primaryOrigin||!active.authGatePassed){
+  if(signin.method!=='google' || !signin.email || !active || !step || !(step.authBlockId || step.authEntry || step.op==='auth')) return false;
+  const googlePageOpen=await driver.hasGoogleTab();
+  if(!googlePageOpen&&(active.authGateOrigin!==driver.primaryOrigin||!active.authGatePassed)){
     const state=await inspectBeforeAuthentication(run,step,step.authAfterTarget||run.platformAuth?.selectors?.ready);
     if(state.status==='authenticated'){await continueWithExistingSession(run,index,step.authAfterTarget||run.platformAuth?.selectors?.ready,state);return false;}
     if(state.status==='uncertain')throw uncertainAuthError();
@@ -197,43 +227,27 @@ async function tryGoogleSignin(run,index) {
   const action=await driver.inspectGoogle(signin.email);
   if(!action) return false;
   if (signin.alreadyLoggedIn) return false;
-  if(action.kind==='continue-absent'){
-    const key=`${step.authBlockId||'recorded-auth'}:continue-absent`;
-    const actions=active.googleActions ||= [];
-    if(actions.includes(key))return false;
-    checkStop();actions.push(key);await checkpoint({googleActions:[...actions]});active.googleUsed=true;
-    await event(run.id,'info',index,'Google confirmed the selected account and website without requiring a Continue action.',{handledBy:'google-email-match',googleAction:'continue-absent',googleEmail:signin.email,sourceLine:step.line});
-    return true;
-  }
-  if(action.kind==='continue'&&(!signin.mode&&step.siteAction!=='platform-auth'&&signin.firstTime===false&&driver.primaryOrigin!=='https://noonlaunch.com'))return false;
-  const key=`${step.authBlockId || 'recorded-auth'}:${action.kind}`;
-  const actions=active.googleActions ||= [];
-  if(actions.includes(key)) return false;
-  checkStop();
-  // Persist before dispatch. The same account/Continue is never blindly
-  // clicked again after a timeout, lost acknowledgement or worker restart.
-  actions.push(key);
-  await checkpoint({googleActions:[...actions]});
-  try {
-    const clicked=await driver.clickGoogle(action,signin.email);
-    if(!clicked){
-      // For NoonLaunch, a transient Google render can invalidate the element
-      // before any input is sent. Retry only this proven non-dispatched case.
-      if(driver.primaryOrigin==='https://noonlaunch.com'){actions.splice(actions.indexOf(key),1);await checkpoint({googleActions:[...actions]});}
-      return false;
-    }
-    active.googleUsed=true;
-    await checkpoint({googleUsed:true});
-    await event(run.id,'info',index,action.kind==='account'
-      ? `Selected the requested Google account (${signin.email}).`
-      : 'Clicked the verified basic Google sign-in Continue button for the requested account and website.',
-      {handledBy:'google-email-match',googleAction:action.kind,googleEmail:signin.email,sourceLine:step.line});
-    return true;
-  } catch(error) {
-    if(['PAUSED','CANCELLED','REQUIRES_RESTART'].includes(error?.code)) throw error;
-    await event(run.id,'info',index,'Google sign-in could not be confirmed. Finish on the opened Google page; the action will not be repeated automatically.',{handledBy:'google-manual-recovery'}).catch(()=>{});
+  const state=await driver.googleStatus(signin.email).catch(()=>null);
+  if(action.kind==='account'||state?.stage==='account'){
+    await setAuthState(run,'AUTH_WAITING_FOR_ACCOUNT',{reason:'account',provider:'google'});
+  }else if(action.kind==='continue'||state?.stage==='consent'){
+    await setAuthState(run,'AUTH_WAITING_FOR_CONSENT',{reason:'consent',provider:'google'});
+  }else if(state?.stage==='verification'){
+    await setAuthState(run,'AUTH_WAITING_FOR_VERIFICATION',{reason:'verification',provider:'google'});
+    return false;
+  }else{
+    await setAuthState(run,'AUTH_WAITING_FOR_REDIRECT',{reason:'callback',provider:'google'});
     return false;
   }
+  const actionKey=`google:${action.kind}`;
+  if(active.googleActions?.includes(actionKey))return false;
+  if(!await driver.activateGoogle(signin.email,action.kind))return false;
+  active.googleActions||=[];
+  active.googleActions.push(actionKey);
+  active.googleUsed=true;
+  await checkpoint({googleActions:[...active.googleActions],googleUsed:true});
+  await event(run.id,'info',index,action.kind==='account'?'Selected the configured Google account.':'Continued the expected Google sign-in.',{handledBy:'shared-google-auth',action:action.kind});
+  return true;
 }
 
 // FindASaaS readiness must be proven by the authenticated dashboard, not
@@ -262,7 +276,7 @@ async function inspectBeforeAuthentication(run,step,ready) {
   const selectors=authTargetsFor(run,step);
   let state=await findAuthenticatedSiteTarget(driver,ready,[],selectors);
   if(state.status==='uncertain'){
-    await delay(500);
+    await delay(run.platformAuth?.authenticationPolicy?.observationIntervalMs||DEFAULT_AUTH_POLICY.observationIntervalMs);
     state=await findAuthenticatedSiteTarget(driver,ready,[],selectors);
   }
   if(state.status==='logged-out'&&active){active.authGatePassed=true;active.authGateOrigin=driver.primaryOrigin;}
@@ -280,23 +294,32 @@ async function directSubmissionUrl(run) {
 }
 
 async function continueWithExistingSession(run,index,ready,state) {
-  // Successful return from OAuth clears the earlier transient auth failure in
-  // the extension UI before we continue with the recorded submission steps.
-  if(['https://betterlaunch.co','https://www.betterlaunch.co','https://betterlaunch.app','https://www.betterlaunch.app'].includes(driver.primaryOrigin))lastError=null;
+  // A verified platform callback clears transient auth/redirect errors for
+  // every platform before the shared submission flow resumes.
+  lastError=null;
+  if(active)active.waitingFor=null;
   if(state?.context&&run.signin?.email)
     await verifySiteIdentity(run,state.context.tabId,ready);
   let target=ready?await driver.find(ready,{allowHiddenFile:true}):{context:null};
   if(!target?.context&&ready){
     const destination=await directSubmissionUrl(run);
-    if(destination){if(await driver.url()!==destination)await driver.go(destination);target=await driver.waitTarget(ready,{timeout:10000,allowHiddenFile:true}).catch(()=>({context:null}));}
+    const policy={...DEFAULT_AUTH_POLICY,...run.platformAuth?.authenticationPolicy};
+    if(destination){if(await driver.url()!==destination)await driver.go(destination);target=await driver.waitTarget(ready,{timeout:policy.callbackSettleTimeoutMs,allowHiddenFile:true}).catch(()=>({context:null}));}
   }
   if(ready&&!target?.context)throw new RunnerError('You are signed in, but the protected submission page did not open. Check the platform tab and resume.','SESSION_UNCONFIRMED',{target:ready});
+  if(active.authState?.state!=='AUTH_SUCCESS'){
+    if(!active.authState||active.authState.state==='AUTH_INITIALIZING')await setAuthState(run,'AUTH_CHECKING_SESSION',{reason:'session'});
+    if(active.authState?.state==='AUTH_CHECKING_SESSION')await setAuthState(run,'AUTH_ALREADY_AUTHENTICATED',{reason:'session'});
+    await setAuthState(run,'AUTH_VERIFYING_SESSION',{reason:'session',provider:run.signin?.method==='google'?'google':run.signin?.method==='email-password'?'email-password':null});
+    await setAuthState(run,'AUTH_SUCCESS',{reason:'session',provider:run.signin?.method==='google'?'google':run.signin?.method==='email-password'?'email-password':null,evidence:'protected-target',verifiedTarget:state?.verifiedTarget||ready||target?.result?.target});
+  }
   if(!active.authSkipLogged){
     active.authSkipLogged=true;
     active.authSkipMessagePending=true;
     await checkpoint({authSkipped:true});
   }
   await driver.markGoogleReturned();
+  active.authObserved=true;
   return target;
 }
 
@@ -306,13 +329,18 @@ function uncertainAuthError(){
 
 async function waitForHuman(run, stepIndex, target, reason = 'auth') {
   const message = reason === 'auth'
-    ? (run.signin?.method==='google' && run.signin?.email ? `Required Google account: ${run.signin.email}. If it is not listed, add or sign into that exact account in the opened Google tab. LaunchHub will not select another account.` : 'Complete sign-in on the opened website. LaunchHub will continue automatically when the next recorded site target is available.')
+    ? 'Complete the requested account selection, consent, password, or security check in the opened Google tab. LaunchHub will verify the platform session and continue automatically.'
     : reason === 'dialog' ? 'Handle the website’s dialog on the run tab. The recording will continue from this step.'
       : 'Complete the website’s verification on the run tab. The recording will continue from this step.';
   await event(run.id, 'paused', stepIndex, message, {reason, automaticResume: true, sourceLine: run.steps[stepIndex]?.line});
   await checkpoint({runId: run.id, index: stepIndex, pending: false, reason, automaticResume: true});
   if (active) active.waitingFor = reason;
-  const deadline = Date.now() + 10 * 60 * 1000;
+  if(reason==='auth')await ensureAuthRequired(run);
+  let googleState=null;
+  if(reason==='auth'&&run.signin?.method==='google')googleState=await driver.googleStatus(run.signin.email).catch(()=>null);
+  if(reason==='auth')await setAuthState(run,authWaitingState(reason,googleState),{reason:googleState?.stage||reason,provider:run.signin?.method||null});
+  const policy={...DEFAULT_AUTH_POLICY,...run.platformAuth?.authenticationPolicy};
+  const deadline = Date.now() + policy.userInteractionTimeoutMs;
   let stable = 0;
   while (Date.now() < deadline) {
     checkStop();
@@ -322,6 +350,13 @@ async function waitForHuman(run, stepIndex, target, reason = 'auth') {
     if (serverRun.control === 'pause') throw new RunnerError('Run paused.', 'PAUSED');
     const scoped=reason==='auth' ? await findasaasReady(target) : null;
     if (reason==='auth'&&!scoped) await tryGoogleSignin(run,stepIndex);
+    if(reason==='auth'&&!scoped&&run.signin?.method==='google'){
+      const observed=await driver.googleStatus(run.signin.email).catch(()=>null);
+      if(observed?.kind==='account'||observed?.kind==='manual'&&observed?.stage){
+        const nextState=authWaitingState('auth',observed);
+        if(active.authState?.state!==nextState)await setAuthState(run,nextState,{reason:observed.stage||'account',provider:'google'});
+      }
+    }
     const human = scoped ? null : await driver.humanState();
     const match = scoped || (target ? await driver.find(target, {allowHiddenFile: true}) : null);
     if (!human && match?.context && (!['findasaas=new-listing','shipgrowth=session','noonlaunch=session'].includes(target)||scoped)) stable++; else stable = 0;
@@ -329,7 +364,7 @@ async function waitForHuman(run, stepIndex, target, reason = 'auth') {
       const googleActions=active?.googleActions||[];
       if(reason==='auth'&&googleActions.some(key=>key.endsWith(':account'))&&!googleActions.some(key=>key.endsWith(':continue'))&&!active.googleContinueSkipped){
         active.googleContinueSkipped=true;
-        await event(run.id,'info',stepIndex,'Google returned to the platform without showing the optional Continue screen; that recorded continuation was skipped.',{handledBy:'google-optional-continue-skipped',googleEmail:run.signin?.email||''});
+        await event(run.id,'info',stepIndex,'Google returned to the platform without showing the optional Continue screen; that recorded continuation was skipped.',{handledBy:'google-optional-continue-skipped'});
         await checkpoint({googleContinueSkipped:true});
       }
       await controlServer(run.id, 'resume');
@@ -339,8 +374,9 @@ async function waitForHuman(run, stepIndex, target, reason = 'auth') {
       return match;
     }
     if (Date.now() - lastHeartbeat > 15000) await heartbeat();
-    await delay(1000);
+    await delay(policy.observationIntervalMs);
   }
+  if(reason==='auth')await setAuthState(run,'AUTH_TIMEOUT',{reason:'timeout',provider:run.signin?.method||null});
   throw new RunnerError('The website still needs your attention. Resume the saved run after completing the site step.', 'HUMAN_TIMEOUT', {reason});
 }
 
@@ -355,7 +391,7 @@ async function tryEmailSignin(run, index, {strict=false}={}) {
   const form = await driver.inspectLogin(signin.mode==='signup',selectors);
   // Fetch only after the trusted helper finds one visible form on the recording origin.
   // Plaintext stays in this worker's memory and is not saved in extension storage or run state.
-  if (!form.unambiguous) return false;
+  if (!form.unambiguous) {active.signinNeedsManual=Boolean(form.found);return false;}
   active.signinAttempted = true;
   await checkpoint({signinAttempted: true});
   let password = '';
@@ -376,48 +412,6 @@ async function tryEmailSignin(run, index, {strict=false}={}) {
   } finally { password = ''; }
 }
 
-async function handleAuthEntry(run, index) {
-  const step = run.steps[index];
-  if (!step.authEntry || !step.authAfterTarget) return false;
-  let session = await inspectBeforeAuthentication(run,step,step.authAfterTarget);
-  // A recorded entry click may already have opened Google before the next
-  // entry line. Wait for the real post-auth target, not a vanished login button.
-  const pendingGoogle=(await driver.humanState())?.url === 'https://accounts.google.com';
-  if (pendingGoogle) {
-    await waitForHuman(run,index,step.authAfterTarget,'auth');
-    active.authObserved=true;
-    await checkpoint({authObserved:true});
-    session={status:'authenticated',context:null,evidence:'existing-google-flow'};
-  }
-  if(session.status==='authenticated'){
-    await continueWithExistingSession(run,index,step.authAfterTarget,session);
-    const authSkipped=Boolean(active.authSkipMessagePending);
-    await event(run.id,'step_started',index,`Checking recorded sign-in entry at source line ${step.line}.`,{sourceLine:step.line,op:step.op,target:step.target});
-    await event(run.id,'step_completed',index,authSkipped?'Already signed in. Continuing to submission.':'Authentication step handled by the active website session.',{sourceLine:step.line,op:step.op,target:step.target,handledBy:'existing-session',authSkipped,dispatched:false});
-    if(authSkipped)active.authSkipMessagePending=false;
-    await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false,authSkipped:true});
-    return true;
-  }
-  if(session.status==='uncertain')throw uncertainAuthError();
-  if(run.signin?.mode==='session')throw new RunnerError('This platform account requires an existing signed-in website session. Sign in on the platform tab, then resume.','SESSION_REQUIRED',{target:step.authAfterTarget});
-  const beforeAttempt = Boolean(active?.signinAttempted);
-  await tryEmailSignin(run, index);
-  const signinStarted = !beforeAttempt && active?.signinAttempted;
-  if (signinStarted || (active?.signinAttempted && (await driver.humanState())?.reason === 'auth')) {
-    await waitForHuman(run, index, step.authAfterTarget, 'auth');
-  }
-  const next=await driver.find(step.authAfterTarget,{allowHiddenFile:true});
-  if(!next.context)return false;
-  if(run.signin?.email)await verifySiteIdentity(run,next.context.tabId,step.authAfterTarget);
-  checkStop();
-  await event(run.id, 'step_started', index, `Checking recorded sign-in entry at source line ${step.line}.`, {sourceLine:step.line,op:step.op,target:step.target});
-  await event(run.id, 'step_completed', index,
-    run.signin?.method==='google'&&run.signin?.email?`The platform authenticated the selected Google account (${run.signin.email}); this recorded sign-in entry was handled through that session.`:'The authenticated site target is already visible. This recorded sign-in entry was handled by the existing session.',
-    {sourceLine:step.line,op:step.op,target:step.target,handledBy:active?.googleUsed?'google-email-match':'existing-session',googleEmail:run.signin?.email||'',manual:false,dispatched:false});
-  await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false});
-  return true;
-}
-
 async function verifySiteIdentity(run,tabId,target){
   const signin=run.signin||{};
   if(!signin.email)return;
@@ -427,52 +421,69 @@ async function verifySiteIdentity(run,tabId,target){
 
 async function managedAuth(run,index) {
   const step=run.steps[index],profile=run.platformAuth,selectors=profile?.selectors||{},signin=run.signin||{};
+  const authStartedAt=Date.now();
   const recordedGoogleStep=step.op==='auth'&&step.auth===true&&/yDmH0d|accounts\.google\.com/i.test(step.target||'');
-  const auth=step.auth?{...step.auth}:profile?{}:recordedGoogleStep?{}:null;
+  const auth=step.auth?{...step.auth}:profile?{}:recordedGoogleStep||step.authEntry||step.authBlockId||signin.method==='email-password'?{}:null;
   if(auth&&profile)Object.assign(auth,{probe:profile.loginUrl||auth.probe,signup:profile.signupUrl||auth.signup,ready:selectors.ready||auth.ready,openLogin:selectors.openLogin||auth.openLogin,google:selectors.google||auth.google});
   const ready=step.authAfterTarget || auth?.ready;
   const mode=signin.mode || (signin.alreadyLoggedIn?'session':signin.firstTime?'signup':signin.method==='existing'?'session':'login');
   const preferred=driver.primaryOrigin==='https://noonlaunch.com'?['noonlaunch=product-website']:[];
   const findAuthenticatedTarget=()=>findAuthenticatedSiteTarget(driver,ready,preferred,authTargetsFor(run,step));
-  let session=await inspectBeforeAuthentication(run,step,ready);
+  if(['AUTH_INITIALIZING','AUTH_TIMEOUT','AUTH_FAILED'].includes(active.authState?.state)||!active.authState)await setAuthState(run,'AUTH_CHECKING_SESSION',{reason:'session'});
+  const googleInitiallyOpen=signin.method==='google'&&await driver.hasGoogleTab();
+  let session=googleInitiallyOpen?{status:'logged-out',context:null,evidence:'google-provider-open'}:await inspectBeforeAuthentication(run,step,ready);
   if(session.status==='authenticated'){
+    if(active.authState?.state==='AUTH_CHECKING_SESSION')await setAuthState(run,'AUTH_ALREADY_AUTHENTICATED',{reason:'session'});
     await continueWithExistingSession(run,index,ready,session);
     return;
   }
   if(session.status==='uncertain')throw uncertainAuthError();
+  await ensureAuthRequired(run);
+  if(active.authState?.state==='AUTH_CHECKING_SESSION')await setAuthState(run,'AUTH_REQUIRED',{reason:'session'});
   if(mode==='session')throw new RunnerError('This platform account requires an existing signed-in website session. Sign in on the platform tab, then resume.','SESSION_REQUIRED',{target:ready});
   if(!auth)throw new RunnerError('The protected submission page disappeared after authentication.','SESSION_UNCONFIRMED',{target:ready});
   const initialUrl=await driver.url();
   if(auth.initialProbe&&driver.allowed(initialUrl)&&new URL(initialUrl).pathname==='/'&&!active.googleActions?.length)await driver.go(auth.probe);
-  const deadline=Date.now()+32000;
+  const policy={...DEFAULT_AUTH_POLICY,...profile?.authenticationPolicy};
+  const deadline=Date.now()+policy.loginInitiationTimeoutMs;
   let humanDeadline=null, paused=false, returning=false;
   const actions=active.googleActions ||= [];
   const remember=async key=>{actions.push(key);await checkpoint({googleActions:[...actions]});};
-  const entry=auth.google||'platform=google';
+  const entry=step.authEntry&&step.target?step.target:(auth.google||'platform=google');
   while(Date.now()<(humanDeadline||deadline)) {
     checkStop();
-    session=await findAuthenticatedTarget();
+    const googlePageOpen=signin.method==='google'&&await driver.hasGoogleTab();
+    session=googlePageOpen?{status:'logged-out',context:null,evidence:'google-provider-open'}:await findAuthenticatedTarget();
     if(session.status==='authenticated'){
       await continueWithExistingSession(run,index,ready,session);
       if(paused){await controlServer(run.id,'resume');await event(run.id,'started',index,'Authentication verified on the submission page.');}
       return;
     }
-    const human=await driver.humanState();
+    const human=googlePageOpen?{reason:'auth',url:GOOGLE_ORIGIN}:await driver.humanState();
     const url=await driver.url();
     const page=driver.allowed(url)?new URL(url):null;
-    const google=human?.url==='https://accounts.google.com';
+    let google=googlePageOpen;try{google=google||new URL(human?.url||'').origin==='https://accounts.google.com';}catch{}
     if(session.status==='uncertain'&&!google){
       await delay(450);
       session=await findAuthenticatedTarget();
       if(session.status==='authenticated'){await continueWithExistingSession(run,index,ready,session);return;}
+      // OAuth can return to the platform before React has restored its
+      // protected dashboard. Give that verified Google flow a short settle
+      // window so its redirect is not reported as a missing submission field.
+      if(session.status==='uncertain'&&(active?.googleUsed||active?.signinAttempted)&&Date.now()-authStartedAt<policy.callbackSettleTimeoutMs)continue;
       if(session.status==='uncertain')throw uncertainAuthError();
     }
     let attention;
     if(google) {
+      if(active.authState?.state==='AUTH_REQUIRED'||active.authState?.state==='AUTH_LOGIN_STARTED')await setAuthState(run,'AUTH_PROVIDER_DETECTED',{reason:'provider',provider:'google'});
+      const googleState=await driver.googleStatus(signin.email).catch(()=>null);
+      if(googleState?.stage)await setAuthState(run,authWaitingState('auth',googleState),{reason:googleState.stage,provider:'google'});
       if(mode==='session')throw new RunnerError('The selected mode requires an active website session.','SESSION_REQUIRED',{target:ready});
       if(!await tryGoogleSignin(run,index)) {
-        const state=await driver.googleStatus(signin.email);
-        if(state?.kind==='manual'&&state.attention)attention=state.reason;
+        const state=googleState||await driver.googleStatus(signin.email);
+        if(state?.kind==='account')attention='Choose the configured account in the Google tab.';
+        else if(state?.kind==='continue')attention='Review the Google access request in the Google tab.';
+        else if(state?.kind==='manual'&&state.attention)attention=state.reason;
       }
     } else if(human?.reason==='verification'||human?.reason==='dialog') {
       attention=human.reason==='dialog'?'Handle the browser dialog in the run tab.':'Complete the website’s CAPTCHA or security verification in the run tab.';
@@ -483,16 +494,18 @@ async function managedAuth(run,index) {
       if(mode!=='session'){
         const dialogSignup=profile?.platformKey==='betterlaunch.co'&&Boolean(auth.openLogin);
         if(mode==='signup'&&auth.signup&&!dialogSignup&&!actions.includes('site-signup')){
-          await remember('site-signup');await driver.go(auth.signup);continue;
+          await setAuthState(run,'AUTH_LOGIN_STARTED',{reason:'provider',provider:signin.method||null});await remember('site-signup');await driver.go(auth.signup);continue;
         }
         if(signin.method==='email-password'){
           await tryEmailSignin(run,index,{strict:true});
+          if(active.signinNeedsManual)attention='The website sign-in form is ambiguous. Complete sign-in on the website tab, then resume.';
         } else if(login.context&&!actions.includes('site-google')){
+          await setAuthState(run,'AUTH_LOGIN_STARTED',{reason:'provider',provider:signin.method||null});
           await remember('site-google');
           await driver.click(login.context,entry,login.result);
         } else if(!login.context&&!authPath&&!actions.includes('site-google')&&auth.openLogin&&!actions.includes('site-login')){
           const trigger=await driver.find(auth.openLogin,{scroll:true});
-          if(trigger.context){await remember('site-login');await driver.click(trigger.context,auth.openLogin,trigger.result);}
+          if(trigger.context){await setAuthState(run,'AUTH_LOGIN_STARTED',{reason:'provider',provider:signin.method||null});await remember('site-login');await driver.click(trigger.context,auth.openLogin,trigger.result);}
         }
       }
       if((actions.includes('site-google')||active.signinAttempted)&&!returning&&!authPath&&!login.context&&page.pathname!==new URL(auth.probe).pathname) {
@@ -511,99 +524,38 @@ async function managedAuth(run,index) {
       if(latest.control==='cancel'||latest.status==='cancelled')throw new RunnerError('Run cancelled.','CANCELLED');
       if(latest.control==='pause')throw new RunnerError('Run paused.','PAUSED');
     }
-    await delay(250);
+    await delay(policy.observationIntervalMs);
   }
+  if(!paused)await setAuthState(run,'AUTH_TIMEOUT',{reason:'timeout',provider:signin.method||null});
   if(paused)throw new RunnerError('Verification is still pending in the run tab.','HUMAN_TIMEOUT',{reason:'auth',target:ready});
   throw new RunnerError('The website did not open the protected submission page or expose a supported account step.','SESSION_UNCONFIRMED',{target:ready});
 }
 
-async function authStep(run, index) {
-  const step = run.steps[index];
-  const recordedGoogleStep=step.op==='auth'&&step.auth===true&&/yDmH0d|accounts\.google\.com/i.test(step.target||'');
-  if(['platform-auth','platform-auth-check'].includes(step.siteAction)||(recordedGoogleStep&&run.signin?.method==='google')){
-    await managedAuth(run,index);
-    const authSkipped=Boolean(active?.authSkipMessagePending);
-    await event(run.id,'step_started',index,`Authentication step at source line ${step.line}.`,{sourceLine:step.line,op:'auth',target:step.target});
-    await event(run.id,'step_completed',index,authSkipped?'Already signed in. Continuing to submission.':'Protected submission page verified through the shared authentication handler.',
-      {sourceLine:step.line,op:'auth',target:step.target,manual:false,handledBy:active?.googleUsed?'google-email-match':'authenticated-session',authSkipped,dispatched:false});
-    if(authSkipped)active.authSkipMessagePending=false;
-    await checkpoint({index:index+1,pending:false,automaticResume:false,reason:null});
-    return;
+async function authStep(run,index,step=run.steps[index]){
+  await managedAuth(run,index);
+  const block=run.authBlocks?.find(item=>item.id===step.authBlockId);
+  const blockIds=new Set([...(block?.entryStepIds||[]),...(block?.authStepIds||[])]);
+  const indices=run.steps.map((item,itemIndex)=>blockIds.has(item.id)?itemIndex:-1).filter(itemIndex=>itemIndex>=index).sort((a,b)=>a-b);
+  const completedIndices=[index];
+  for(const candidate of indices){
+    if(candidate===index)continue;
+    if(candidate!==completedIndices.at(-1)+1)break;
+    completedIndices.push(candidate);
   }
-  const nextAction = run.steps.slice(index + 1).find(s => s.op !== 'auth');
-  const next = step.authAfterTarget ? {target:step.authAfterTarget} : nextAction?.op === 'goto' ? {target: 'css=body'} : run.steps.slice(index + 1).find(s => s.op !== 'auth' && s.target);
-  if (!next) throw new RunnerError('This authentication fragment has no following site target to verify. Add the remaining recording.', 'AUTH_INCOMPLETE');
-  const ready=step.authAfterTarget||run.platformAuth?.selectors?.ready||(next.target==='css=body'?null:next.target);
-  const session=await inspectBeforeAuthentication(run,step,ready);
-  if(session.status==='authenticated'){
-    await continueWithExistingSession(run,index,ready,session);
-    const authSkipped=Boolean(active.authSkipMessagePending);
-    await event(run.id,'step_started',index,`Authentication step at source line ${step.line}.`,{sourceLine:step.line,op:'auth',target:step.target});
-    await event(run.id,'step_completed',index,authSkipped?'Already signed in. Continuing to submission.':'Authentication step handled by the active website session.',{sourceLine:step.line,op:'auth',target:step.target,authSkipped,manual:false,handledBy:'authenticated-session',dispatched:false});
-    if(authSkipped)active.authSkipMessagePending=false;
+  for(const stepIndex of completedIndices){
+    const item=run.steps[stepIndex];
+    await event(run.id,'step_started',stepIndex,`Authentication block step ${stepIndex+1} entered the shared auth engine.`,{sourceLine:item.line,op:'auth'});
+    await event(run.id,'step_completed',stepIndex,active.authSkipMessagePending?'Existing platform session verified.':'Platform authentication verified by the shared auth engine.',{sourceLine:item.line,op:'auth',handledBy:'universal-auth-engine',authSkipped:Boolean(active.authSkipMessagePending),manual:false,dispatched:false});
+    active.authSkipMessagePending=false;
     active.authObserved=true;
-    await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false,authObserved:true,authSkipped:true});
-    return;
+    await checkpoint({index:stepIndex+1,pending:false,reason:null,automaticResume:false,authObserved:true});
   }
-  if(session.status==='uncertain')throw uncertainAuthError();
-  const scoped=await findasaasReady(next.target);
-  if(!scoped)await tryEmailSignin(run, index);
-  const human = scoped ? null : await driver.humanState();
-  let available = scoped || await driver.find(next.target, {allowHiddenFile: true});
-  if (human || !available.context || (['findasaas=new-listing','shipgrowth=session','noonlaunch=session'].includes(next.target)&&!scoped)) available = await waitForHuman(run, index, next.target, 'auth');
-  checkStop();
-  await event(run.id, 'step_started', index, `Authentication step at source line ${step.line}.`, {sourceLine: step.line, op: 'auth', manual: !active?.googleUsed});
-  await event(run.id, 'step_completed', index, 'Authentication is complete; the next recorded site target is present. Google account selection uses the supplied email, never a positional account XPath.',
-    {sourceLine: step.line, op: 'auth', manual:false, handledBy:active?.googleUsed?'google-email-match':active?.signinAttempted?'email-password':'authenticated-session', dispatched:false, nextTarget: next.target});
-  active.authObserved = true;
-  await checkpoint({index: index + 1, pending: false, reason: null, automaticResume: false, authObserved:true});
-}
-
-async function betterLaunchLoginEntryStep(run,index,step){
-  const authStep=run.steps.slice(index+1).find(item=>item.op==='auth'&&item.siteAction==='platform-auth');
-  if(!authStep)throw new RunnerError('BetterLaunch sign-in entry is missing its shared authentication step.','AUTH_INCOMPLETE');
-  const ready=authStep.authAfterTarget||run.platformAuth?.selectors?.ready||'betterlaunch=products';
-  const session=await inspectBeforeAuthentication(run,authStep,ready);
-  if(session.status==='uncertain')throw uncertainAuthError();
-  const completed=async(message,details={})=>{
-    await event(run.id,'step_started',index,'Checking whether BetterLaunch needs its recorded login entry.',{sourceLine:step.line,op:step.op,target:step.target});
-    await event(run.id,'step_completed',index,message,{sourceLine:step.line,op:step.op,target:step.target,...details});
-    await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false});
-  };
-  if(session.status==='authenticated'){
-    await continueWithExistingSession(run,index,ready,session);
-    await completed('BetterLaunch session verified; skipped login entry.',{handledBy:'authenticated-session',authSkipped:true});
-    return;
-  }
-  if(run.signin?.mode==='session'||run.signin?.alreadyLoggedIn){
-    await completed('No website login was started because this run requires an existing session.',{handledBy:'existing-session-required',authSkipped:true});
-    return;
-  }
-  const googlePage=(await driver.humanState())?.url==='https://accounts.google.com';
-  const googleTarget=authTargetsFor(run,authStep).google;
-  const googleButton=googleTarget?await driver.find(googleTarget):{context:null};
-  if(googlePage||googleButton.context){
-    await completed('BetterLaunch login is already open; continuing through shared Google authentication.',{handledBy:'shared-google-auth',authSkipped:true});
-    return;
-  }
-  const actions=active.googleActions||[];
-  if(actions.includes('site-login')||actions.includes('site-google')){
-    await completed('The BetterLaunch login entry was already dispatched; continuing through shared authentication without repeating the click.',{handledBy:'login-entry-already-dispatched'});
-    return;
-  }
-  const entry=await driver.waitTarget(step.target,{timeout:20000,fallbackTargets:step.fallbackTargets||[]});
-  const key=/google/i.test(entry.result?.label||'')?'site-google':'site-login';
-  await event(run.id,'step_started',index,'Opening BetterLaunch sign-in for the selected Google account.',{sourceLine:step.line,op:step.op,target:step.target});
-  actions.push(key);active.googleActions=actions;
-  await checkpoint({runId:run.id,index,pending:true,reason:null,automaticResume:false,googleActions:[...actions]});
-  await driver.click(entry.context,step.target,entry.result,false,1,{fallbackTargets:step.fallbackTargets||[]});
-  await event(run.id,'step_completed',index,'BetterLaunch sign-in entry opened; the existing Google authentication handler will continue.',{sourceLine:step.line,op:step.op,target:step.target,handledBy:'shared-google-auth-entry'});
-  await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false,googleActions:[...actions]});
 }
 
 async function prepare(run, index) {
   const step = run.steps[index];
   if (!step.target || ['goto', 'log', 'auth'].includes(step.op) || step.siteAction==='tiny-open-launch') return null;
+  if(step.id==='betterlaunch-login-entry'&&driver.primaryOrigin.replace('://www.', '://')==='https://betterlaunch.co')return driver.waitBetterLaunchGoogleButton();
   if(step.siteAction==='betterlaunch-open-form'){
     const existing=await driver.find('betterlaunch=product-form');
     if(existing.context)return {betterLaunchFormAlreadyOpen:true};
@@ -627,13 +579,6 @@ async function prepare(run, index) {
     if (error.code === 'HUMAN_REQUIRED') {
       if (error.details.reason === 'auth') {
         await tryEmailSignin(run, index);
-        if (step.authEntry && step.authAfterTarget) {
-          await waitForHuman(run,index,step.authAfterTarget,'auth');
-          active.authObserved=true;
-          await checkpoint({authObserved:true});
-          if (await handleAuthEntry(run,index)) return {authEntryHandled:true};
-          throw new RunnerError('The recorded post-authentication target changed. Check the website tab.','AUTH_INCOMPLETE');
-        }
       }
       await waitForHuman(run, index, step.target, error.details.reason);
       return driver.waitTarget(step.target, {timeout, allowHiddenFile: true,fallbackTargets:step.op==='setBoolean'?step.fallbackTargets:[]});
@@ -703,9 +648,39 @@ async function runLoop(runId) {
         continue;
       }
       if (step.paidChoice && !/^free$/i.test(run.values[step.paidChoice]||''))throw new RunnerError('Continue the selected paid plan on the website to review the checkout.','PAYMENT_REQUIRED',{target:step.target});
-      if (step.op === 'auth') { await authStep(run, index); continue; }
-      if(step.siteAction==='betterlaunch-login-entry'){await betterLaunchLoginEntryStep(run,index,step);continue;}
-      if (await handleAuthEntry(run, index)) continue;
+      if(step.op==='auth'||step.authEntry||step.authBlockId||step.siteAction?.startsWith('platform-auth')||step.siteAction==='betterlaunch-login-entry'||['platform-login-entry','platform-google-entry'].includes(step.siteAction)){
+        await authStep(run,index,step);continue;
+      }
+      const betterLaunchGoogleEntry=step.id==='betterlaunch-login-entry'&&driver.primaryOrigin.replace('://www.', '://')==='https://betterlaunch.co';
+      const googleLoginEntry=betterLaunchGoogleEntry||step.siteAction==='directree-google-entry';
+      if(googleLoginEntry){
+        const googleAlreadyOpen=run.signin?.method==='google'&&(betterLaunchGoogleEntry?await driver.hasAssociatedGoogleTab(driver.platformTabId):await driver.hasGoogleTab());
+        const loginTargets=[step.target,...(step.fallbackTargets||[])];
+        const session=googleAlreadyOpen?{status:'uncertain',evidence:'job-associated-google-tab-open'}:await driver.inspectSiteAuthentication({loginTargets});
+        if(googleAlreadyOpen||session.status==='authenticated'){
+          await event(runId,'step_started',index,'The platform session is already open; the saved Google entry click was skipped.',{sourceLine:step.line,op:'click',target:step.target});
+          await checkpoint({runId,index,pending:true,reason:null,automaticResume:false,op:'click'});
+          await event(runId,'step_completed',index,'Google entry click was skipped because an existing platform session or run-owned Google tab was detected.',{sourceLine:step.line,op:'click',target:step.target,loginClickSkipped:true,handledBy:'shared-auth-precheck'});
+          await checkpoint({index:index+1,pending:false,reason:null,automaticResume:false,op:null});
+          continue;
+        }
+        // On BetterLaunch the visible, enabled CTA is itself an unambiguous
+        // logged-out signal. Let the step-2 resolver prove it on the job tab;
+        // an inconclusive session probe must not block that actual click.
+        if(session.status==='uncertain'&&!betterLaunchGoogleEntry)throw uncertainAuthError();
+      }
+      const formOperation=['fill','select','type','upload','check','uncheck','setBoolean','chooseOptions','featureList'].includes(step.op);
+      const authenticationRecording=step.authEntry||step.authBlockId||step.siteAction?.startsWith('platform-auth')||step.siteAction?.includes('login-entry')||step.siteAction?.includes('google-entry');
+      const hasAuthentication=Boolean(run.platformAuth||run.authBlocks?.length||run.steps.some(item=>item.op==='auth'||item.authEntry||item.authBlockId||item.siteAction?.startsWith('platform-auth')));
+      const skippedAuthentication=run.events?.some(item=>item.kind==='step_skipped'&&item.details?.op==='auth'&&item.index<index);
+      if(skippedAuthentication&&hasAuthentication&&run.signin&&active.authState?.state!=='AUTH_SUCCESS'&&!authenticationRecording){
+        await managedAuth(run,index);
+        if(active.authState?.state!=='AUTH_SUCCESS')throw new RunnerError('Authentication must be verified before continuing after a skipped auth step.','AUTH_INCOMPLETE');
+      }
+      if(formOperation&&run.signin&&hasAuthentication&&!authenticationRecording&&active.authState?.state!=='AUTH_SUCCESS'){
+        await managedAuth(run,index);
+        if(active.authState?.state!=='AUTH_SUCCESS')throw new RunnerError('Authentication must be verified before website fields can be filled.','AUTH_INCOMPLETE');
+      }
       if(step.siteAction&&['first-save','seo-open','final-save'].includes(step.siteAction))await driver.guardFindasaas(run,step);
       const found = await prepare(run, index);
       if (found?.authEntryHandled) continue;
@@ -725,6 +700,7 @@ async function runLoop(runId) {
       dispatched = true;
       active.inFlight = true;
       const details = await driver.execute(step, value, found, asset=>fetchAsset(asset,run.id));
+      checkStop();
       // Completion is persisted before advancing. If the acknowledgement is
       // lost, inspect the server cursor; never repeat an action to recover it.
       try {
@@ -742,9 +718,26 @@ async function runLoop(runId) {
     lastError = null;
   } catch (error) {
     const latest = await getRun(runId).catch(() => null);
+    if(error.code==='STEP_SKIPPED'&&active?.runId===runId&&active.skipRequested&&latest&&latest.cursor>index){
+      lastError=null;
+      await checkpoint({runId,index:latest.cursor,pending:false,reason:null,automaticResume:false});
+      return;
+    }
+    // The server may already have committed the action before its response was
+    // lost. Reconcile from its cursor; never write a late failure over a newer
+    // step and let the heartbeat restore the active run from that checkpoint.
+    if(latest&&latest.cursor>index){
+      lastError=null;
+      await checkpoint({runId,index:latest.cursor,pending:false,reason:null,automaticResume:false});
+      return;
+    }
     const cursor = latest?.cursor ?? index;
     const pending = Boolean(dispatched && cursor <= index);
     let kind = ['PAUSED', 'HUMAN_TIMEOUT', 'REQUIRES_RESTART'].includes(error.code) ? 'paused' : error.code === 'CANCELLED' ? 'cancelled' : 'failed';
+    if(active?.authState&&!isTerminalAuthState(active.authState.state)&&!['PAUSED','STEP_SKIPPED','REQUIRES_RESTART'].includes(error.code)){
+      if(error.code==='CANCELLED')await setAuthState({id:runId},'AUTH_CANCELLED',{reason:'cancelled'}).catch(()=>{});
+      else if(error.code!=='HUMAN_TIMEOUT')await setAuthState({id:runId},'AUTH_FAILED',{reason:'unknown',provider:latest?.signin?.method||null}).catch(()=>{});
+    }
     if (latest?.status === 'cancelled') kind = 'cancelled';
     const message = kind === 'failed' && step ? `${latest?.recipeName||'Platform'}. Step ${cursor+1} failed after ${cursor} completed steps at ${error.details?.target||step.target||step.url||step.op} (source line ${step.line}). ${error.message}` : error.message;
     if((latest&&terminal.has(latest.status))||kind==='cancelled'||latest?.requiresRestart){
@@ -760,10 +753,11 @@ async function runLoop(runId) {
       await checkpoint({runId, index: cursor, pending,reason:error.code||'RUNNER_ERROR',automaticResume:false});
     }
   } finally {
+    const skipped=active?.runId===runId&&active.skipRequested;
     clearInterval(keepalive);
     await driver.detachAll();
     active = null;
-    await heartbeat({force:true});
+    if(!skipped)await heartbeat({force:true});
   }
 }
 
@@ -804,8 +798,8 @@ async function startRun(runId, {resumed = false,reserved = false} = {}) {
     if (run.status === 'failed' || run.status === 'paused') throw new Error('Resume this run from its recovery controls first.');
     driver.configure(run, same);
     await driver.ensureTab();
-    await checkpoint({runId, index: run.cursor || 0, pending: false, automaticResume: false, reason: null, signinAttempted:Boolean(same?.signinAttempted),authObserved:Boolean(same?.authObserved),googleActions:[...(same?.googleActions||[])],googleUsed:Boolean(same?.googleUsed),googleContinueSkipped:Boolean(same?.googleContinueSkipped),booleanPreSubmitVerified:Boolean(same?.booleanPreSubmitVerified)});
-    active = {runId, index: run.cursor || 0, pause: false, cancel: false, inFlight: false, signinAttempted:Boolean(same?.signinAttempted),authObserved:Boolean(same?.authObserved),googleActions:[...(same?.googleActions||[])],googleUsed:Boolean(same?.googleUsed),googleContinueSkipped:Boolean(same?.googleContinueSkipped),booleanPreSubmitVerified:Boolean(same?.booleanPreSubmitVerified)};
+    await checkpoint({runId, index: run.cursor || 0, pending: false, automaticResume: false, reason: null, authState:same?.authState||run.authState,signinAttempted:Boolean(same?.signinAttempted),authObserved:Boolean(same?.authObserved),googleActions:[...(same?.googleActions||[])],googleUsed:Boolean(same?.googleUsed),googleContinueSkipped:Boolean(same?.googleContinueSkipped),booleanPreSubmitVerified:Boolean(same?.booleanPreSubmitVerified)});
+    active = {runId, index: run.cursor || 0, pause: false, cancel: false, inFlight: false,authState:same?.authState||run.authState,signinAttempted:Boolean(same?.signinAttempted),authObserved:Boolean(same?.authObserved),googleActions:[...(same?.googleActions||[])],googleUsed:Boolean(same?.googleUsed),googleContinueSkipped:Boolean(same?.googleContinueSkipped),booleanPreSubmitVerified:Boolean(same?.booleanPreSubmitVerified)};
     lastError = null;
     await event(runId, 'started', run.cursor || 0, 'Chrome runner connected to the saved recording.', {version: VERSION});
     await heartbeat({force:true});
@@ -825,7 +819,9 @@ function senderAllowed(sender, message) {
   try {
     const u = new URL(sender.url || sender.tab.url);
     if (!authorizedDashboardOrigin(u.origin)) return false;
-    return ['CONNECT_KEY','CONNECT'].includes(message.type) || Boolean(config);
+    // STATUS is read-only and must remain available before a saved connection
+    // exists so the dashboard can detect disconnection and start CONNECT.
+    return ['CONNECT_KEY','CONNECT','STATUS'].includes(message.type) || Boolean(config);
   } catch { return false; }
 }
 
@@ -895,6 +891,20 @@ async function handleMessage(message, sender) {
   if (message.type === 'CONTROL') {
     if (!['pause', 'cancel', 'resume'].includes(message.action)) throw new Error('Unknown run control.');
     if (!message.serverApplied) await controlServer(message.runId, message.action, message.resolution,message.expectedIndex);
+    if(message.action==='resume'&&message.resolution==='skip'){
+      const executing=active?.runId===message.runId?active:null;
+      if(executing&&executing.index<=message.expectedIndex){
+        executing.skipRequested=true;lastError=null;
+        if(executing.promise)await executing.promise;
+      }
+      if(active?.runId===message.runId)return {ok:true,version:VERSION,alreadyRunning:true};
+      const latest=await getRun(message.runId);
+      if(!terminal.has(latest.status)&&latest.cursor>message.expectedIndex){
+        lastError=null;
+        return {ok:true,version:VERSION,...await startRun(message.runId,{resumed:true})};
+      }
+      return {ok:true,version:VERSION};
+    }
     if (active?.runId === message.runId) {
       const executing=active;
       if (message.action === 'cancel') {executing.cancel=true;lastError=null;if(executing.promise)await executing.promise;}

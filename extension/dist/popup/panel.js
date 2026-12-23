@@ -124,11 +124,14 @@ function renderRun(status){
   const run=status?.activeRun,container=$('run-controls');container.replaceChildren();$('run-error').hidden=true;
   if(!run){const counts=status?.queue?.counts||{},queued=counts.queued||0,active=(counts.active||0)+(counts.dispatching||0),attention=(counts.attention||0)+(counts.failed||0)+(counts.interrupted||0);$('platform').textContent=attention?'Submissions need attention':queued?'Submission queue':active?'Preparing your submission':'No active submission';$('step').textContent=attention?`${attention} submission${attention===1?' needs':'s need'} your review in the queue.`:queued?`${queued} submission${queued===1?' is':'s are'} waiting for Chrome.`:active?'Chrome is preparing the next step.':'The queue is ready for a submission.';$('run-status').textContent=attention?'Needs attention':active?'Starting':queued?(status?.queue?.effectiveStatus==='paused'?'Paused':'Queued'):'Idle';$('progress').value=0;$('progress').max=1;return;}
   const cursor=run.cursor||0,total=run.totalSteps||0,step=run.currentStep;
-  $('platform').textContent=run.recipeName||'Submission';$('run-status').textContent=run.status==='running'?'Running':run.status==='paused'?'Waiting for assistance':run.status;
-  $('step').textContent=total?`Step ${Math.min(cursor+1,total)} of ${total}${step?.action?` · ${step.action}`:''}`:'Preparing submission';
+  const authLabels={AUTH_CHECKING_SESSION:'Checking website session',AUTH_ALREADY_AUTHENTICATED:'Signed-in session found',AUTH_REQUIRED:'Sign-in required',AUTH_LOGIN_STARTED:'Opening sign-in',AUTH_PROVIDER_DETECTED:'Google sign-in detected',AUTH_WAITING_FOR_ACCOUNT:'Waiting for Google account selection',AUTH_WAITING_FOR_CONSENT:'Waiting for Google consent',AUTH_WAITING_FOR_VERIFICATION:'Waiting for security verification',AUTH_WAITING_FOR_REDIRECT:'Waiting for platform return',AUTH_VERIFYING_SESSION:'Verifying platform session'};
+  const authWaiting=run.authState&&authLabels[run.authState.state]&&run.authState.state!=='AUTH_SUCCESS';
+  $('platform').textContent=run.recipeName||'Submission';$('run-status').textContent=authWaiting?authLabels[run.authState.state]:run.status==='running'?'Running':run.status==='paused'?'Waiting for assistance':run.status;
+  $('step').textContent=authWaiting?authLabels[run.authState.state]:total?`Step ${Math.min(cursor+1,total)} of ${total}${step?.action?` · ${step.action}`:''}`:'Preparing submission';
   $('progress').max=Math.max(total,1);$('progress').value=Math.min(cursor,total);
   if(run.lastError){$('run-error').textContent=friendly(run.lastError);$('run-error').hidden=false;}
   if(run.status==='running')button(container,'Pause',{type:'CONTROL',runId:run.id,action:'pause'});
+  if(run.canSkip)button(container,'Skip Step',{type:'CONTROL',runId:run.id,action:'resume',resolution:'skip',expectedIndex:run.cursor});
   if(run.pauseReason==='auth')button(container,'Continue sign-in',{type:'CONTROL',runId:run.id,action:'resume',resolution:'retry'},'primary');
   else if(['paused','failed','ready'].includes(run.status)&&['user','restart'].includes(run.pauseReason))button(container,'Resume submission',{type:'CONTROL',runId:run.id,action:'resume',resolution:'retry'},'primary');
   else if(['paused','failed'].includes(run.status))button(container,'I checked the website — retry this step',{type:'CONTROL',runId:run.id,action:'resume',resolution:'retry'},'primary');
@@ -155,7 +158,8 @@ function renderQueue(jobs=[]){
     const status=document.createElement('span');
     const needsAttention=['attention','paused','failed','interrupted'].includes(job.status)||['paused','failed'].includes(job.runStatus||'');
     const running=['active','dispatching','running'].includes(job.status)&&!needsAttention;
-    status.textContent=needsAttention?'Needs attention':running?'Running':job.status==='queued'?'Queued':job.status==='finished'?'Completed':job.status;
+    const authStates={AUTH_CHECKING_SESSION:'Checking sign-in',AUTH_LOGIN_STARTED:'Opening sign-in',AUTH_PROVIDER_DETECTED:'Google sign-in',AUTH_WAITING_FOR_ACCOUNT:'Waiting for account',AUTH_WAITING_FOR_CONSENT:'Waiting for consent',AUTH_WAITING_FOR_VERIFICATION:'Waiting for verification',AUTH_WAITING_FOR_REDIRECT:'Waiting for platform return',AUTH_VERIFYING_SESSION:'Verifying sign-in'};
+    status.textContent=needsAttention?'Needs attention':running?(authStates[job.run?.authState?.state]||'Running'):job.status==='queued'?'Queued':job.status==='finished'?'Completed':job.status;
     heading.append(title,status);row.append(heading);
     if(job.error){const detail=document.createElement('p');detail.className='meta';detail.textContent=job.error;row.append(detail);}
     const actions=document.createElement('div');actions.className='controls queue-job-actions';
@@ -163,6 +167,7 @@ function renderQueue(jobs=[]){
       queueButton(actions,'Skip Platform',job,'skip-platform','danger');queueButton(actions,'Cancel',job,'cancel','danger');
     }else if(running){
       if(job.runId)queueButton(actions,'Pause',job,'pause');
+      if(job.run?.canSkip)queueButton(actions,'Skip Step',job,'skip-step');
       queueButton(actions,'Skip Platform',job,'skip-platform','danger');queueButton(actions,'Cancel',job,'cancel','danger');
     }else if(needsAttention){
       if(job.runId){

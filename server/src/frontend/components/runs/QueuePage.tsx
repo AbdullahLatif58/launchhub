@@ -86,7 +86,7 @@ export default function QueuePage({campaignId=''}:{campaignId?:string}){
         const running=['active','dispatching','running'].includes(job.status)&&!needsAttention;
         return <tr key={job.id}>
           <td className="p-4 font-semibold">{job.recipeName}{job.error&&<p className="help max-w-sm">{job.error}</p>}</td>
-          <td className="p-4"><Status status={job.status}/>{job.runStatus&&<p className="help">Run: {job.runStatus}</p>}</td>
+          <td className="p-4"><Status status={job.status}/>{job.run?.authState&&job.run.authState.state!=='AUTH_SUCCESS'&&<p className="help">{job.run.authState.state.replace(/^AUTH_/,'').toLowerCase().replaceAll('_',' ')}</p>}{job.runStatus&&<p className="help">Run: {job.runStatus}</p>}</td>
           <td className="p-4">{total?`${Math.min(job.currentStep,total)} / ${total} steps`:'—'}{job.heartbeatAt&&<p className="help">Last heartbeat {new Date(job.heartbeatAt).toLocaleTimeString()}</p>}</td>
           <td className="p-4">{job.attemptCount}</td>
           <td className="p-4"><div className="flex flex-wrap gap-2">

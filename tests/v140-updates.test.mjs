@@ -66,7 +66,8 @@ test('Directree active recipe contains all eleven fresh commands including Googl
   const compiled=compileRecording(original).candidates[0];
   assert.equal(recipe.steps[8].target,'xpath=/html/body/main/div/div[2]/div[7]/button');
   assert.equal(recipe.steps[8].timeout,120000);
-  assert.deepEqual(recipe.steps.filter((_,i)=>i!==8),compiled.steps.filter((_,i)=>i!==8));
+  const sourceStep=step=>Object.fromEntries(Object.entries(step).filter(([key])=>!['auth','authEntry','authBlockId','authAfterTarget','authAfterStepId','siteAction'].includes(key)&&!(step.op==='auth'&&key==='target')));
+  assert.deepEqual(recipe.steps.filter((_,i)=>i!==8).map(sourceStep),compiled.steps.filter((_,i)=>i!==8).map(sourceStep));
   assert.ok(recipe.steps.some(s=>s.op==='auth'));
   assert.equal(recipe.steps[0].url,'https://www.directree.io/login');
   assert.equal(recipe.steps.at(-1).target,'linkText=Dashboard');

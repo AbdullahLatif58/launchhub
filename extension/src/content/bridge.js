@@ -2,6 +2,7 @@
 (() => {
   if (!['127.0.0.1', 'localhost'].includes(location.hostname) || location.protocol !== 'http:' || !['3000','3001'].includes(location.port)) return;
   if (window.top !== window) return;
+  const canonicalOrigin=value=>{try{const url=new URL(value);return url.protocol==='http:'&&['127.0.0.1','localhost'].includes(url.hostname)?`http://127.0.0.1:${url.port||'80'}`:url.origin}catch{return ''}};
   const allowed = new Set(['CONNECT_REQUEST','CONNECT','CONTROL','STATUS','FOCUS_RUN','QUEUE_WAKE']);
   window.addEventListener('message', async event => {
     if (event.source !== window || event.origin !== location.origin) return;
@@ -19,7 +20,7 @@
       resolution: data.resolution, expectedIndex:data.expectedIndex, serverApplied: data.serverApplied === true};
     if(typeof data.requestId==='string')message.requestId=data.requestId;
     if (data.type === 'CONNECT') {
-      if (data.baseUrl !== location.origin || typeof data.encryptedToken !== 'string') return;
+      if (canonicalOrigin(data.baseUrl) !== canonicalOrigin(location.origin) || typeof data.encryptedToken !== 'string') return;
       message.baseUrl = data.baseUrl;
       message.encryptedToken = data.encryptedToken;
     }

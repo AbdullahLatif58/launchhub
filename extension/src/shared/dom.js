@@ -127,6 +127,50 @@ export function pageTask(p) {
     if (!items.length) items = [...scoped.querySelectorAll('li,span,p')].filter(el=>isVisible(el)&&!el.children.length&&cleanLabel(el.textContent)===cleanLabel(value));
     return items.filter(el=>!items.some(other=>other!==el&&other.contains(el)));
   }
+  function openHuntsGroup(kind){
+    if(location.hostname.replace(/^www\./,'')!=='openhunts.com')return null;
+    const name={ 'openhunts-category':'Categories','openhunts-platform':'Platforms','openhunts-pricing':'Pricing' }[kind];
+    const form=document.querySelector('main form');if(!name||!form)return null;
+    const captions=[...form.querySelectorAll('label,legend,h2,h3,h4,[role="heading"]')].filter(isVisible).filter(el=>cleanLabel(el.innerText||el.textContent)===cleanLabel(name));
+    let anchors=captions.length===1?[captions[0]]:[];
+    if(!anchors.length){
+      const refs={
+        'openhunts-category':['/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[4]/div/div/div','/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[4]/div/div/div[2]','/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[4]/div/div/div[3]'],
+        'openhunts-platform':['/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[5]/div/div/div','/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[5]/div/div/div[2]','/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[5]/div/div/div[3]'],
+        'openhunts-pricing':['/html/body/div[2]/div/main/div/form/div/div[2]/div/div[2]/div[3]/div/div[5]/div[2]/div/div'],
+      }[kind]||[];
+      anchors=refs.map(path=>document.evaluate(path,document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue).filter(el=>el&&form.contains(el)&&isVisible(el));
+    }
+    if(!anchors.length)return null;
+    for(const anchor of anchors){
+      let group=anchor;
+      for(let depth=0;depth<7&&group&&form.contains(group);depth++,group=group.parentElement){
+        const controls=[...group.querySelectorAll('button,[role="option"],[role="checkbox"],[role="radio"],input[type="checkbox"],input[type="radio"],label,[data-state]')].filter(isVisible);
+        if(controls.length)return {root:group,controls};
+      }
+    }
+    return null;
+  }
+  function openHuntsOptions(kind,value){
+    const group=openHuntsGroup(kind);if(!group)return [];
+    return [...new Set(group.controls.map(el=>el.control||el))].filter(el=>cleanLabel(accessibleLabel(el))===cleanLabel(value)||cleanLabel(el.innerText||el.textContent)===cleanLabel(value));
+  }
+  function openHuntsFreePackage(){
+    if(location.hostname.replace(/^www\./,'')!=='openhunts.com')return [];
+    const controls=[...document.querySelectorAll('main button,main [role="button"],main [role="radio"],main input[type="radio"],main label')].filter(isVisible);
+    return controls.filter(el=>{const value=text(el.innerText||el.textContent||el.getAttribute('aria-label')||el.value);return /\bfree\b/i.test(value)&&/(?:\$\s*0(?:\.00)?|\b0\s*USD\b)/i.test(value);}).filter(el=>!controls.some(other=>other!==el&&other.contains(el)&&/\bfree\b/i.test(text(other.innerText||other.textContent))));
+  }
+  function openHuntsFreeWeeks(){
+    let boxes=[...document.querySelectorAll('[role="listbox"],[role="menu"]')].filter(isVisible);
+    if(!boxes.length)boxes=[...document.querySelectorAll('[data-radix-popper-content-wrapper]')].filter(isVisible);
+    const box=boxes.length===1?boxes[0]:null;
+    if(!box)return {ok:false,reason:boxes.length?'ambiguous_week_dropdown':'week_dropdown_not_open'};
+    const nodes=[...box.querySelectorAll('[role="option"],[role="menuitem"],button,[data-value]')].filter(isVisible);
+    const unique=[...new Set(nodes)].filter(el=>!nodes.some(other=>other!==el&&other.contains(el)));
+    const options=unique.map(el=>({label:text(el.innerText||el.textContent),disabled:Boolean(el.disabled||el.getAttribute('aria-disabled')==='true'||el.hasAttribute('data-disabled')||el.closest('[aria-disabled="true"],[data-disabled]')),selected:el.getAttribute('aria-selected')==='true'||el.getAttribute('aria-checked')==='true'||el.getAttribute('data-state')==='checked',full:/\bfull\b|sold\s*out|unavailable|closed/i.test(text(el.innerText||el.textContent))})).filter(option=>option.label);
+    const scroll=box.querySelector('[role="listbox"], [data-radix-scroll-area-viewport], [data-radix-scroll-area-viewport=""]')||box;
+    return {ok:true,options,scrollTop:scroll.scrollTop,clientHeight:scroll.clientHeight,scrollHeight:scroll.scrollHeight,atBottom:scroll.scrollTop+scroll.clientHeight>=scroll.scrollHeight-2};
+  }
   function findasaasTargets(target) {
     const key=target.slice('findasaas='.length);
     if(key==='listing-created') {
@@ -263,10 +307,18 @@ export function pageTask(p) {
       return [];
     }
     if(kind==='login-entry'){
+      const loginPath=/\/(?:login|log-in|sign-in|signin|signup|sign-up|register|auth)(?:\/|$)/i.test(location.pathname);
+      const dialogs=[...new Set(document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[id^="headlessui-dialog-panel-"]'))].filter(visible);
+      const authDialog=dialogs.some(dialog=>/\b(?:sign in|log in|sign up|create account|continue with google)\b/i.test(text(dialog.innerText||dialog.textContent))&&
+        [...dialog.querySelectorAll('button,[role="button"],input[type="email"],input[type="password"]')].some(visible));
+      const authForm=[...document.querySelectorAll('form')].some(form=>visible(form)&&
+        [...form.querySelectorAll('input[type="email"],input[type="password"],button,[role="button"],input[type="submit"]')].some(visible)&&
+        /\b(?:sign in|log in|sign up|continue with google)\b/i.test(text(form.innerText||form.textContent)));
+      if(!loginPath&&!authDialog&&!authForm)return [];
       const pattern=/^(?:log ?in|sign ?in|sign ?up|create account|register|continue with google|sign in with google|sign up with google)$/i;
       const semantic=controls.filter(el=>pattern.test(label(el)));
       if(semantic.length===1)return semantic;
-      const references=[...(Array.isArray(fallbackTargets)?fallbackTargets:[]),'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button/span[2]'];
+      const references=[...(Array.isArray(fallbackTargets)?fallbackTargets:[]),'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button'];
       for(const target of [...new Set(references)]) {
         if(typeof target!=='string'||target.length>4000)continue;
         const located=findAll(target);
@@ -384,6 +436,17 @@ export function pageTask(p) {
   }
   function findAll(target, fallbackTargets=[]) {
     if (!target) return document.activeElement ? [document.activeElement] : [];
+    if(target.startsWith('openhunts=')){
+      if(location.hostname.replace(/^www\./,'')!=='openhunts.com')return [];
+      const kind=target.slice('openhunts='.length);
+      if(['categories','platforms','pricing'].includes(kind))return openHuntsGroup(`openhunts-${kind==='categories'?'category':kind==='platforms'?'platform':'pricing'}`)?.controls.slice(0,1)||[];
+      if(kind==='validated-next')return [...document.querySelectorAll('main form button,main form [role="button"]')].filter(el=>isVisible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&/^next(?: step)?$/i.test(text(el.innerText||el.textContent)));
+      if(kind==='advance-scheduling')return [...document.querySelectorAll('main button,main [role="button"]')].filter(el=>isVisible(el)&&!el.disabled&&/^(?:launch\s*&\s*submit|launch and submit|next)$/i.test(text(el.innerText||el.textContent)));
+      if(kind==='free-package')return openHuntsFreePackage();
+      if(kind==='free-week-trigger')return [...document.querySelectorAll('main button,main [role="combobox"],main [aria-haspopup="listbox"]')].filter(el=>isVisible(el)&&!el.disabled&&/select week|choose week|launch week/i.test(text(el.getAttribute('aria-label')||el.innerText||el.textContent)));
+      if(kind.startsWith('free-option:')){let label='';try{label=decodeURIComponent(kind.slice(12));}catch{return [];}const info=openHuntsFreeWeeks();if(!info.ok)return [];const boxes=[...document.querySelectorAll('[role="listbox"],[role="menu"],[data-radix-popper-content-wrapper]')].filter(isVisible);if(boxes.length!==1)return [];return [...boxes[0].querySelectorAll('[role="option"],[role="menuitem"],button,[data-value]')].filter(el=>isVisible(el)&&text(el.innerText||el.textContent)===label&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&!el.hasAttribute('data-disabled')&&!/\bfull\b|sold\s*out|unavailable|closed/i.test(text(el.innerText||el.textContent)));}
+      return [];
+    }
     if (target.startsWith('any=')) {
       for (const selector of target.slice(4).split('||')) {
         const matches=findAll(selector).filter(el=>isVisible(el)||el.type==='file');
@@ -539,7 +602,7 @@ export function pageTask(p) {
     if(target.startsWith('shipgrowth='))return shipgrowthTargets(target);
     if(target.startsWith('findasaas='))return findasaasTargets(target);
     let kind = 'css', body = target;
-    const prefix = /^(css|id|name|xpath|linkText|link|label)=(.*)$/s.exec(target);
+    const prefix = /^(css|id|name|xpath|linkText|link|label|role)=(.*)$/s.exec(target);
     if (prefix) [, kind, body] = prefix;
     const out = [];
     if (kind === 'xpath') {
@@ -578,6 +641,13 @@ export function pageTask(p) {
           if (el) out.push(el);
         }
         out.push(...[...root.querySelectorAll('[aria-label]')].filter(el => text(el.getAttribute('aria-label')) === text(body)));
+      }
+      if (kind === 'role') {
+        const match=/^(button|link):(.+)$/is.exec(body);
+        if(match){
+          const [,role,name]=match,selector=role.toLowerCase()==='button'?'button,[role="button"]':'a,[role="link"]';
+          out.push(...[...root.querySelectorAll(selector)].filter(el=>text(el.getAttribute('aria-label')||el.innerText||el.textContent)===text(name)));
+        }
       }
     }
     const unique = [...new Set(out)];
@@ -638,6 +708,14 @@ export function pageTask(p) {
     // Empty and zero are intentionally distinct.
     if(el.type==='number' && expected!=='' && actual!=='') {
       return /^\d+(?:\.\d+)?$/.test(expected) && Number.isFinite(Number(expected)) && Number(expected)===Number(actual);
+    }
+    if((el.type==='url'||p.type==='url')&&expected.trim()&&actual.trim()){
+      const normalize=value=>{
+        const candidate=/^[a-z][a-z\d+.-]*:\/\//i.test(value.trim())?value.trim():`https://${value.trim()}`;
+        try{const url=new URL(candidate);if(!['http:','https:'].includes(url.protocol))return null;return url.href;}catch{return null;}
+      };
+      const wanted=normalize(expected),observed=normalize(actual);
+      if(wanted&&observed)return wanted===observed;
     }
     return actual===expected;
   }
@@ -845,6 +923,7 @@ export function pageTask(p) {
     if(p.mode==='tinyCalendar')return {page:text(document.querySelector('main')?.innerText).match(/Page \d+/i)?.[0]};
     if(p.mode==='platformChoice'){
       const anchor=p.target ? findAll(p.target).find(isVisible) : null;
+      if(String(p.kind||'').startsWith('openhunts-'))return choiceResult(openHuntsOptions(p.kind,p.value));
       if(p.kind==='noon-categories'&&anchor){
         let group=anchor.parentElement;
         while(group&&group!==document.body&&!group.querySelector('button,[role="checkbox"]'))group=group.parentElement;
@@ -853,6 +932,32 @@ export function pageTask(p) {
         return choiceResult(nodes);
       }
       return choiceResult(optionChoices(p.kind,p.value,anchor,p.scope));
+    }
+    if(p.mode==='openhuntsGroupState'){
+      const group=openHuntsGroup(p.kind);if(!group)return {ok:false};
+      const controls=[...new Set(group.controls.map(el=>el.control||el))];
+      const selected=controls.filter(node=>node.checked===true||node.getAttribute('aria-checked')==='true'||node.getAttribute('aria-pressed')==='true'||['checked','on','active','selected'].includes(node.getAttribute('data-state')));
+      return {ok:true,count:selected.length,labels:selected.map(el=>accessibleLabel(el))};
+    }
+    if(p.mode==='openhuntsFreeSlotState'){
+      const packages=openHuntsFreePackage();
+      if(packages.length!==1)return {ok:false,reason:packages.length?'ambiguous_free_package':'free_package_missing'};
+      const pkg=packages[0],control=pkg.control||pkg;
+      const packageSelected=control.checked===true||control.getAttribute('aria-checked')==='true'||control.getAttribute('aria-pressed')==='true'||control.getAttribute('data-state')==='checked';
+      const trigger=findAll('openhunts=free-week-trigger');
+      const weekState=openHuntsFreeWeeks();
+      if(p.action==='scroll'&&weekState.ok){const box=[...document.querySelectorAll('[role="listbox"],[role="menu"],[data-radix-popper-content-wrapper]')].filter(isVisible)[0];const scroll=box?.querySelector('[role="listbox"],[data-radix-scroll-area-viewport]')||box;if(scroll)scroll.scrollTop=Math.min(scroll.scrollTop+Math.max(180,scroll.clientHeight*.8),scroll.scrollHeight);}
+      const selected=weekState.ok?weekState.options.find(option=>option.selected)||null:null;
+      return {ok:true,packageSelected,triggerOpen:weekState.ok,triggerCount:trigger.length,weekState,selectedWeek:selected};
+    }
+    if(p.mode==='openhuntsSubmitGate'){
+      const packages=openHuntsFreePackage();if(packages.length!==1)return {ok:false,reason:'free_package_missing_or_ambiguous'};
+      const pkg=packages[0],control=pkg.control||pkg,packageSelected=control.checked===true||control.getAttribute('aria-checked')==='true'||control.getAttribute('aria-pressed')==='true'||control.getAttribute('data-state')==='checked';
+      const weekState=openHuntsFreeWeeks();
+      const form=pkg.closest('form')||document.querySelector('main form');
+      const requiredValid=!!form&&[...form.elements].filter(el=>isVisible(el)&&el.willValidate).every(el=>el.validity.valid&&el.getAttribute('aria-invalid')!=='true');
+      const selected=weekState.ok?weekState.options.find(option=>option.selected):null;
+      return {ok:!!form&&weekState.ok,requiredValid,freePackageSelected:packageSelected,weekSelected:!!selected,weekAvailable:!!selected&&!selected.disabled&&!selected.full};
     }
     if(p.mode==='formValidation'){
       const control=findAll(p.target).filter(isVisible);
@@ -872,7 +977,7 @@ export function pageTask(p) {
       el = all.find(n => String(n.value) === String(p.value));
       if (!el) return {ok: false, reason: 'No radio option has the requested value.', options: all.map(n => n.value)};
     }
-    if (!el) return {ok: false, found: false, reason: 'Recorded target was not found.', url: location.href};
+    if (!el) return {ok: false, found: false, matches:all.length, reason: 'Recorded target was not found.', url: location.href};
     if (p.mode === 'featureState') {
       if(all.length!==1 || el.disabled || el.readOnly)return {ok:false,reason:'Key Features input is absent, ambiguous, or disabled.'};
       const group=featureGroup(el);

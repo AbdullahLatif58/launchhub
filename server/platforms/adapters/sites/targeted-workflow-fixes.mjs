@@ -24,10 +24,9 @@ export function fixBetterLaunchFinalAction(recipe){
 }
 
 export function fixDirectreeSharedGoogleAuth(recipe){
-  if(hostOf(recipe)!=='directree.io'||recipe.directreeSharedGoogleV221)return false;
+  if(hostOf(recipe)!=='directree.io'||recipe.directreeSharedGoogleV221||recipe.steps?.length!==11)return false;
   const entry=recipe.steps?.[1],auth=recipe.steps?.[2];
-  if(!entry||entry.target!=='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button'||auth?.op!=='auth')
-    throw new Error('Directree login entry or authentication step differs from the active recording.');
+  if(!entry||entry.target!=='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button'||auth?.op!=='auth')return false;
   const ready='linkText=Submit a tool';
   Object.assign(entry,{siteAction:'platform-google-entry',authAfterTarget:ready});
   delete entry.authEntry;
@@ -35,6 +34,66 @@ export function fixDirectreeSharedGoogleAuth(recipe){
     auth:{probe:recipe.startUrl||recipe.origin,ready,google:'platform=google'}});
   for(const block of recipe.authBlocks||[])block.afterTarget=ready;
   recipe.directreeSharedGoogleV221=true;
+  recipe.directreeExecutionV1=true;
+  recipe.revision++;
+  return true;
+}
+
+/** Keep each platform's recorded Google button as a normal click before shared OAuth handling. */
+export function fixGoogleExecutionSequenceV1(recipe){
+  const host=hostOf(recipe),steps=recipe.steps||[];
+  if(host==='betterlaunch.co'&&recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchGoogleExecutionV1){
+    const button=steps.find(step=>step.id==='betterlaunch-login-entry');
+    const auth=steps.find(step=>step.id==='betterlaunch-s2');
+    if(!button||!auth||steps.indexOf(button)!==1||steps.indexOf(auth)!==2||auth.op!=='auth')return false;
+    const target='xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/button';
+    Object.assign(button,{op:'click',target,recordedTarget:target,recordedCommand:`uiv.page.click('${target}');`});
+    for(const key of ['auth','authEntry','authBlockId','authAfterTarget','phase','siteAction'])delete button[key];
+    const block=(recipe.authBlocks||[]).find(item=>item.id==='betterlaunch-oauth');
+    if(block){block.entryStepIds=[auth.id];block.authStepIds=steps.slice(3,5).map(step=>step.id);}
+    auth.authBlockId='betterlaunch-oauth';
+    recipe.betterLaunchGoogleExecutionV1=true;
+    recipe.revision++;
+    return true;
+  }
+  if(host==='directree.io'&&!recipe.directreeGoogleExecutionV1&&steps.length===11){
+    const button=steps[1],auth=steps[2];
+    if(button?.id!=='s2'||auth?.id!=='s3'||auth.op!=='auth')return false;
+    const target='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button';
+    Object.assign(button,{op:'click',target,recordedTarget:target,recordedCommand:`uiv.page.click('${target}');`,siteAction:'directree-google-entry'});
+    for(const key of ['auth','authEntry','authBlockId','authAfterTarget'])delete button[key];
+    recipe.directreeGoogleExecutionV1=true;
+    recipe.directreeStep2ClickV2=true;
+    recipe.revision++;
+    return true;
+  }
+  return false;
+}
+
+/** Keep only Directree step 2 on the normal-click path and current selector. */
+export function fixDirectreeStep2ClickV2(recipe){
+  if(!recipe||hostOf(recipe)!=='directree.io'||recipe.steps?.length!==11)return false;
+  const step=recipe.steps[1];
+  if(step?.id!=='s2'||step.op!=='click')return false;
+  const target='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button';
+  const changed=step.target!==target||step.recordedTarget!==target||step.recordedCommand!==`uiv.page.click('${target}');`||step.siteAction!=='directree-google-entry'||Boolean(step.authBlockId||step.authEntry||step.auth);
+  if(!changed&&recipe.directreeStep2ClickV2)return false;
+  Object.assign(step,{op:'click',target,recordedTarget:target,recordedCommand:`uiv.page.click('${target}');`,siteAction:'directree-google-entry'});
+  for(const key of ['authBlockId','authEntry','auth','authAfterTarget','phase'])delete step[key];
+  recipe.directreeStep2ClickV2=true;
+  if(changed)recipe.revision++;
+  return true;
+}
+
+/** Correct only BetterLaunch step 2 to the selector captured for its visible Google button. */
+export function fixBetterLaunchGoogleEntryV2(recipe){
+  if(!recipe||recipe.formProfile!=='betterlaunch-submission'||recipe.betterLaunchGoogleEntryV2)return false;
+  const step=(recipe.steps||[]).find(item=>item.id==='betterlaunch-login-entry');
+  if(!step||recipe.steps.indexOf(step)!==1||step.op!=='click')return false;
+  const target='xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button';
+  const fallbacks=['xpath=//button[contains(normalize-space(.),"Continue with Google")]','role=button:Continue with Google'];
+  Object.assign(step,{target,recordedTarget:target,recordedCommand:`uiv.page.click('${target}');`,fallbackTargets:fallbacks});
+  recipe.betterLaunchGoogleEntryV2=true;
   recipe.revision++;
   return true;
 }
@@ -126,6 +185,51 @@ export function fixSubmissionExecutionV1(recipe){
     }
   }else return false;
   if(host!=='directree.io')recipe.submissionExecutionV1=true;
+  recipe.revision++;
+  return true;
+}
+
+/** Refresh only TryLaunch's existing launch type, category, platform and plan selections. */
+export function fixTryLaunchActionSelectors(recipe){
+  if(hostOf(recipe)!=='trylaunch.ai'||recipe.tryLaunchActionSelectorsV1)return false;
+  const steps=recipe.steps||[];
+  if(steps.length!==32)throw new Error(`TryLaunch active recording must remain 32 steps; found ${steps.length}.`);
+  const byId=id=>steps.find(step=>step.id===`trylaunch-s${id}`);
+  const launchType=byId(5),categories=byId(19),platforms=byId(20),plan=byId(29),next=byId(30);
+  if(launchType?.fieldId!=='submissionType'||launchType.op!=='chooseOptions'||categories?.fieldId!=='categories'||platforms?.fieldId!=='platforms'||plan?.fieldId!=='plan'||next?.op!=='click')
+    throw new Error('TryLaunch active step mapping changed; refusing to update unrelated actions.');
+
+  // The supplied manual step 6 is the Launch Type card choice in this
+  // revision. The product-name fill at step 6 remains untouched.
+  launchType.target='role=heading:Basic Information';
+  launchType.choice={...(launchType.choice||{}),kind:'card',verifySelected:true,
+    optionTargets:{...(launchType.choice?.optionTargets||{}),'Founder Launch':'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div/div/button/div[3]'},
+    optionFallbackTargets:{...(launchType.choice?.optionFallbackTargets||{}),'Founder Launch':'role=heading:Basic Information'}};
+
+  categories.valueSource='recorded';
+  categories.value=['Productivity','Design & Creative','Social & Community'];
+  categories.choice={...(categories.choice||{}),kind:'within',verifySelected:true,
+    optionTargets:{
+      Productivity:'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div[2]/div/div/label',
+      'Design & Creative':'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div[2]/div/div[3]/label',
+      'Social & Community':'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div[2]/div/div[5]/label',
+    },
+    optionFallbackTargets:{Productivity:'id=Productivity','Design & Creative':'id=Design & Creative','Social & Community':'id=Social & Community'}};
+
+  platforms.valueSource='recorded';
+  platforms.value=['Web','Android'];
+  platforms.choice={...(platforms.choice||{}),kind:'within',verifySelected:true,
+    openTarget:'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div[3]/div/div',
+    optionTargets:{Web:'id=platform-web',Android:'id=platform-android'}};
+
+  // The supplied manual step 30 is the plan option; retain the existing Next
+  // click at step 30 and bind the selector to the existing plan choice.
+  plan.target='role=heading:Choose Your Plan';
+  plan.choice={...(plan.choice||{}),kind:'card',verifySelected:true,
+    optionTargets:{...(plan.choice?.optionTargets||{}),Free:'xpath=//*[@id="root"]/div[2]/main/div/div/div[3]/div[2]/div/div[3]/div/div[2]/ul/li[3]/span'},
+    optionFallbackTargets:{...(plan.choice?.optionFallbackTargets||{}),Free:'role=heading:Choose Your Plan'}};
+
+  recipe.tryLaunchActionSelectorsV1=true;
   recipe.revision++;
   return true;
 }

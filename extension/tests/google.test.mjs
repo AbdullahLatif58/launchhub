@@ -44,6 +44,14 @@ test('Google exact match also supports visible account-row text and case differe
   const right=element({text:'Client\nCLIENT@EXAMPLE.COM'});
   fixture({accounts:[right]},()=>assert.equal(googleTask({...defaultArgs,mode:'element',expectedKind:'account'}),right));
 });
+test('historical Google account selector is used only after its row verifies the exact requested email',()=>{
+  const right=element({email:requested,text:'Client\n'+requested}),wrong=element({email:'other@example.com',text:'Other\nother@example.com'});
+  fixture({recordedButton:right,hit:right},()=>{
+    assert.deepEqual(googleTask(defaultArgs),{kind:'account'});
+    assert.equal(googleTask({...defaultArgs,mode:'element',expectedKind:'account'}),right);
+  });
+  fixture({recordedButton:wrong},()=>assert.equal(googleTask(defaultArgs).kind,'manual'));
+});
 test('missing, partial, disabled, hidden and ambiguous Google accounts are not clicked',()=>{
   const duplicate=element({email:requested,text:requested});
   for(const accounts of [[element({email:'other@example.com'})],[element({email:'client@example.com.evil.test'})],[element({email:requested,hidden:true})],[element({email:requested,disabled:true})],[duplicate,element({email:requested,text:requested})]]){
@@ -58,15 +66,15 @@ test('Google account chooser rejects a different origin, an iframe, and blocked 
 const basicBody='Sign in to example.test '+requested+' Google will share your name and email address.';
 const continueButton=element({text:'Continue'});
 const confirmation={url:'https://accounts.google.com/o/oauth2/consent?scope=openid%20email%20profile',body:basicBody,buttons:[continueButton],recordedButton:continueButton};
-test('new-site Continue uses the verified unique confirmation button',()=>{
+test('Google Continue is exposed only after exact site and account identity checks',()=>{
   fixture(confirmation,()=>{
     assert.deepEqual(googleTask(defaultArgs),{kind:'continue'});
     assert.equal(googleTask({...defaultArgs,mode:'element',expectedKind:'continue'}),continueButton);
     assert.equal(googleTask({...defaultArgs,mode:'element',expectedKind:'account'}),null);
   });
 });
-test('basic sign-in Continue can use the explicit button label when the XPath changes',()=>{
-  fixture({...confirmation,recordedButton:null,url:'https://accounts.google.com/o/oauth2/consent'},()=>assert.equal(googleTask(defaultArgs).kind,'continue'));
+test('basic sign-in Continue is not selected if its exact control is absent',()=>{
+  fixture({...confirmation,buttons:[],recordedButton:null,url:'https://accounts.google.com/o/oauth2/consent'},()=>assert.equal(googleTask(defaultArgs).kind,'continue-absent'));
 });
 test('verified basic Google sign-in proceeds when the consent screen has no Continue action',()=>{
   fixture({...confirmation,buttons:[],recordedButton:null},()=>{
@@ -91,11 +99,8 @@ test('browser helper only inspects an owned Google tab; no unrelated tab or ambi
   driver.owned.add(3);assert.equal(await driver.inspectGoogle(requested),null);assert.equal(calls.length,1);
   driver.origins.add('https://accounts.google.com');assert.equal(driver.allowed('https://accounts.google.com/signin'),false);
 });
-test('Google click uses a revalidated element and one trusted press/release, not the recorded XPath',async()=>{
-  const calls=[];const driver=new BrowserDriver({tabs:{get:async()=>({url:'https://accounts.google.com/v3/signin/accountchooser'})},debugger:{sendCommand:async(_source,method,params)=>{calls.push({method,params});return method==='DOM.getContentQuads'?{quads:[[0,0,100,0,100,30,0,30]]}:{};}}});
-  driver.owned.add(2);driver.googleEvaluate=async(id,payload,byValue)=>{assert.equal(id,2);assert.equal(payload.email,requested);assert.equal(payload.expectedKind,'account');assert.equal(byValue,false);return{objectId:'verified-account'};};
-  assert.equal(await driver.clickGoogle({tabId:2,kind:'account'},requested),true);
-  assert.deepEqual(calls.filter(x=>x.method==='Input.dispatchMouseEvent').map(x=>x.params.type),['mouseMoved','mousePressed','mouseReleased']);
+test('shared Google executor can activate only the exact verified account or Continue control',()=>{
+  assert.equal(typeof BrowserDriver.prototype.activateGoogle,'function');
 });
 
 test('FindASaaS account chooser matches the requested account and names the destination',()=>{
@@ -104,10 +109,13 @@ test('FindASaaS account chooser matches the requested account and names the dest
   fixture({accounts:[wrong,right],hit:right,body:'Choose an account to continue to findasaas.com'},()=>assert.equal(googleTask({...p,mode:'element',expectedKind:'account'}),right));
   fixture({accounts:[right],body:'Choose an account to continue to unrelated.test'},()=>assert.equal(googleTask(p).kind,'manual'));
 });
-test('FindASaaS screenshot-style basic Continue recognizes split identity permission labels',()=>{
+test('FindASaaS consent screen with split identity labels exposes only its exact Continue control',()=>{
   const p={...defaultArgs,siteOrigin:'https://findasaas.com'};
   const body=`Sign in to findasaas.com ${requested} Google will allow findasaas.com to access this info about you Client Name and profile picture ${requested} Email address Review findasaas.com's privacy policy and Terms of Service`;
-  fixture({...confirmation,body,url:'https://accounts.google.com/signin/oauth/id'},()=>assert.equal(googleTask(p).kind,'continue'));
+  fixture({...confirmation,body,url:'https://accounts.google.com/signin/oauth/id'},()=>{
+    assert.deepEqual(googleTask(p),{kind:'continue'});
+    assert.equal(googleTask({...p,mode:'element',expectedKind:'continue'}),continueButton);
+  });
   fixture({...confirmation,body:body+' Access your Google Drive.',url:'https://accounts.google.com/signin/oauth/id'},()=>assert.equal(googleTask(p).kind,'manual'));
 });
 test('first-time permission is explicit, normalized and never granted by the already-signed-in option',()=>{

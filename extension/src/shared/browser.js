@@ -1,7 +1,9 @@
 import {pageTask} from './dom.js';
 import {GOOGLE_ORIGIN, googleTask} from './google.js';
+import {DEFAULT_AUTH_POLICY} from '../auth/state-machine.js';
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const BETTERLAUNCH_LOGO_CONFIRM_PRIMARY='xpath=//*[@id="headlessui-dialog-panel-_r_g_"]/div[3]/button[2]';
 
 export class RunnerError extends Error {
   constructor(message, code = 'ACTION_FAILED', details = {}) {
@@ -19,6 +21,12 @@ export function valueForStep(step, values = {}) {
 }
 
 export function stableSemanticStep(run,step){
+  if(step?.id==='s2'&&step.op==='click'&&(()=>{try{return new URL(run.origin||run.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io';}catch{return false;}})()){
+    const target='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button';
+    const result={...step,op:'click',target,recordedTarget:target,recordedCommand:`uiv.page.click('${target}');`,siteAction:'directree-google-entry'};
+    for(const key of ['authBlockId','authEntry','auth','authAfterTarget'])delete result[key];
+    return result;
+  }
   // Boolean controls are resolved by their recorded semantic label. Generated
   // IDs and positional selectors are not stable across website renders.
   if(step?.op==='setBoolean'&&typeof step.controlLabel==='string'&&step.controlLabel.trim())
@@ -84,6 +92,7 @@ export class BrowserDriver {
     this.chrome = api;
     this.tabs = new Map();
     this.owned = new Set();
+    this.authTabIds = new Set();
     this.tabOrder = [];
     this.selectedTabId = null;
     this.lastSelection = null;
@@ -91,6 +100,8 @@ export class BrowserDriver {
     this.primaryOrigin = '';
     this.platformAuth = null;
     this.currentTabId = null;
+    this.platformTabId = null;
+    this.authReturnTabId = null;
     this.running = false;
     this.attaching = new Map();
     this.finishedGoogleTabs = new Set();
@@ -108,11 +119,14 @@ export class BrowserDriver {
     if (!this.origins.size && run.startUrl) this.origins.add(originOf(run.startUrl));
     for (const step of run.steps || []) if (step.op === 'goto') this.origins.add(originOf(step.url || step.value));
     this.owned = new Set(checkpoint?.tabIds || (run.tabId ? [run.tabId] : []));
+    this.authTabIds=new Set(checkpoint?.authTabIds||[]);
     // Slots never collapse when a recorded popup closes. A later tab=1 must
     // not silently become some different tab merely because slot 1 closed.
     this.tabOrder = [...(checkpoint?.tabOrder || checkpoint?.tabIds || (run.tabId ? [run.tabId] : []))];
     this.selectedTabId = checkpoint?.selectedTabId || null;
     this.currentTabId = checkpoint?.tabId || run.tabId || null;
+    this.platformTabId=checkpoint?.platformTabId||run.tabId||this.currentTabId;
+    this.authReturnTabId=checkpoint?.authReturnTabId||null;
   }
 
   allowed(url) { const origin=originOf(url); return origin!==GOOGLE_ORIGIN && this.origins.has(origin); }
@@ -166,7 +180,7 @@ export class BrowserDriver {
 
   async createTab() {
     const tab = await this.chrome.tabs.create({url: 'about:blank', active: true});
-    this.owned.add(tab.id); this.currentTabId = tab.id;
+    this.owned.add(tab.id); this.currentTabId = tab.id;this.platformTabId=tab.id;
     if (!this.tabOrder.includes(tab.id)) this.tabOrder.push(tab.id);
     await this.attach(tab.id);
     return tab.id;
@@ -195,17 +209,22 @@ export class BrowserDriver {
     if (tab.openerTabId && this.owned.has(tab.openerTabId)) {
       this.owned.add(tab.id);
       if (!this.tabOrder.includes(tab.id)) this.tabOrder.push(tab.id);
+      if(originOf(tab.url||tab.pendingUrl)===GOOGLE_ORIGIN)this.authTabIds.add(tab.id);
     }
   }
 
   onUpdated(tabId, changes, tab) {
     if (!this.running || !this.owned.has(tabId)) return;
-    if (changes.url && this.allowed(changes.url) && (!this.selectedTabId || this.selectedTabId === tabId)) this.currentTabId = tabId;
+    if(changes.url&&originOf(changes.url)===GOOGLE_ORIGIN)this.authTabIds.add(tabId);
+    if (changes.url && this.allowed(changes.url)) {
+      this.authReturnTabId=tabId;
+      if(!this.selectedTabId||this.selectedTabId===tabId)this.currentTabId=tabId;
+    }
     if (changes.status === 'complete' && this.allowed(tab.url)) this.attach(tabId).catch(() => {});
   }
 
   onRemoved(tabId) {
-    this.owned.delete(tabId); this.tabs.delete(tabId);
+    this.owned.delete(tabId);this.authTabIds.delete(tabId); this.tabs.delete(tabId);
     if (this.currentTabId === tabId) this.currentTabId = [...this.owned].at(-1) || null;
   }
 
@@ -263,7 +282,83 @@ export class BrowserDriver {
     return result;
   }
 
-  async waitForAuthPageReady(timeout=8000) {
+  async contextsInTab(tabId){
+    if(!tabId)return [];
+    const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+    if(!tab||!this.allowed(tab.url||tab.pendingUrl))return [];
+    await this.attach(tabId);
+    return [...(this.tabs.get(tabId)?.contexts.values()||[])]
+      .filter(c=>!c.sessionId&&c.origin!==GOOGLE_ORIGIN&&(!c.origin||c.origin==='://'||this.origins.has(c.origin)))
+      .map(c=>({tabId,...c}));
+  }
+
+  async findInTab(tabId,target){
+    for(const context of await this.contextsInTab(tabId)){
+      try{
+        const result=await this.evaluate(context,{mode:'resolve',target});
+        if(result?.invalidSelector)throw new RunnerError(result.reason,'INVALID_SELECTOR',{target});
+        if(result?.found)return {context,result};
+        if(result)return {context,result};
+      }catch(error){if(error.code==='INVALID_SELECTOR')throw error;}
+    }
+    return {context:null,result:null};
+  }
+
+  async waitBetterLaunchGoogleButton(timeout=15000){
+    const tabId=this.platformTabId;
+    const selectors=[
+      'xpath=/html/body/main/div/div/div/div[2]/div[3]/div[2]/div/div/div[2]/div/div/button',
+      'xpath=//button[contains(normalize-space(.),"Continue with Google")]',
+      'role=button:Continue with Google'
+    ];
+    const diagnostics=selectors.map(selector=>({selector,attempted:false,matchedElementCount:0}));
+    const end=Date.now()+timeout;
+    while(Date.now()<end){
+      this.stopCheck();
+      const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+      if(!tab||!this.allowed(tab.url||tab.pendingUrl)||!/^https:\/\/(?:www\.)?betterlaunch\.co\//i.test(tab.url||'')){
+        await delay(180);continue;
+      }
+      for(let index=0;index<selectors.length;index++){
+        const selector=selectors[index],found=await this.findInTab(tabId,selector);
+        diagnostics[index]={selector,attempted:true,matchedElementCount:Number(found.result?.matches||0),
+          visible:Boolean(found.result?.visible),enabled:found.result?.disabled===false,tabId};
+        if(found.context&&found.result?.visible&&!found.result?.disabled&&!found.result?.covered){
+          console.info('[BetterLaunch step 2]',JSON.stringify({event:'button_resolved',tabId,attempts:diagnostics,matchedSelector:selector}));
+          return {...found,matchedTarget:selector,tabId,attempts:diagnostics};
+        }
+      }
+      await delay(180);
+    }
+    console.info('[BetterLaunch step 2]',JSON.stringify({event:'button_not_resolved',tabId,attempts:diagnostics}));
+    throw new RunnerError('Continue with Google was not visible and enabled on this job’s BetterLaunch tab.','TARGET_NOT_FOUND',{target:selectors[0],tabId,attempts:diagnostics});
+  }
+
+  async hasAssociatedGoogleTab(parentTabId){
+    if(!parentTabId)return false;
+    for(const tabId of this.owned){
+      const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+      if((tabId===parentTabId||tab?.openerTabId===parentTabId)&&originOf(tab?.url||tab?.pendingUrl)===GOOGLE_ORIGIN)return true;
+    }
+    return false;
+  }
+
+  async waitForAssociatedGoogleTab(parentTabId,timeout=2200){
+    const end=Date.now()+timeout;
+    while(Date.now()<end){
+      this.stopCheck();
+      for(const tabId of this.owned){
+        const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+        if(tab?.openerTabId===parentTabId&&originOf(tab.url||tab.pendingUrl)===GOOGLE_ORIGIN)return tabId;
+      }
+      const parent=await this.chrome.tabs.get(parentTabId).catch(()=>null);
+      if(originOf(parent?.url||parent?.pendingUrl)===GOOGLE_ORIGIN)return parentTabId;
+      await delay(120);
+    }
+    return null;
+  }
+
+  async waitForAuthPageReady(timeout=this.platformAuth?.authenticationPolicy?.pageReadyTimeoutMs||DEFAULT_AUTH_POLICY.pageReadyTimeoutMs) {
     const end=Date.now()+timeout;
     while(Date.now()<end) {
       this.stopCheck();
@@ -277,13 +372,13 @@ export class BrowserDriver {
           if(result?.ready){this.currentTabId=context.tabId;return context;}
         } catch {}
       }
-      await delay(150);
+      await delay(this.platformAuth?.authenticationPolicy?.observationIntervalMs||DEFAULT_AUTH_POLICY.observationIntervalMs);
     }
     return null;
   }
 
   async inspectSiteAuthentication({loginTargets=[]}={}) {
-    const page=await this.waitForAuthPageReady(1200);
+    const page=await this.waitForAuthPageReady();
     if(!page)return {status:'uncertain',context:null,evidence:'page-not-ready'};
     const contexts=(await this.contexts()).filter(context=>!context.sessionId);
     contexts.sort((a,b)=>Number(b.tabId===this.currentTabId)-Number(a.tabId===this.currentTabId));
@@ -347,11 +442,35 @@ export class BrowserDriver {
       const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
       if (originOf(tab?.url)===GOOGLE_ORIGIN) googleTabs.push(tabId);
     }
-    // Only the popup/tab created by this recording. No other account tabs.
-    if(googleTabs.length!==1) return null;
-    const tabId=googleTabs[0];
-    const result=await this.googleEvaluate(tabId,{mode:'inspect',email}).catch(()=>null);
-    return result ? {tabId,...result} : null;
+    // BetterLaunch retries can leave more than one run-owned OAuth tab. Prefer
+    // only a tab opened by this job's platform tab, newest first; googleTask
+    // still verifies the exact configured email and destination on that page.
+    let candidates=googleTabs;
+    if(googleTabs.length!==1&&this.primaryOrigin.replace('://www.', '://')==='https://betterlaunch.co'){
+      const parent=this.authReturnTabId||this.platformTabId;
+      const associated=[];
+      for(const tabId of googleTabs){
+        const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+        if(tabId===parent||tab?.openerTabId===parent)associated.push(tabId);
+      }
+      const order=[...this.tabOrder].reverse();
+      const rank=id=>{const index=order.indexOf(id);return index<0?Number.MAX_SAFE_INTEGER:index;};
+      candidates=associated.sort((a,b)=>rank(a)-rank(b));
+      if(!candidates.length)return null;
+    }else if(googleTabs.length!==1)return null;
+    for(const tabId of candidates){
+      const result=await this.googleEvaluate(tabId,{mode:'inspect',email}).catch(()=>null);
+      if(result)return {tabId,...result};
+    }
+    return null;
+  }
+
+  async hasGoogleTab(){
+    for(const tabId of this.owned){
+      const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+      if(originOf(tab?.url||tab?.pendingUrl)===GOOGLE_ORIGIN)return true;
+    }
+    return false;
   }
 
   async siteIdentity(tabId=this.currentTabId){
@@ -367,31 +486,45 @@ export class BrowserDriver {
     return result && ['account','continue','continue-absent'].includes(result.kind)?result:null;
   }
 
-  async clickGoogle(action,email) {
-    this.stopCheck();
-    const {tabId,kind}=action;
-    if (!['account','continue'].includes(kind)) return false;
-    const object=await this.googleEvaluate(tabId,{mode:'element',email,expectedKind:kind},false);
-    if(!object?.objectId) return false;
-    const source={tabId};
-    try {
-      const response=await this.send(source,'DOM.getContentQuads',{objectId:object.objectId});
-      const quad=response.quads?.find(q=>Math.abs((q[2]-q[0])*(q[7]-q[1])-(q[3]-q[1])*(q[6]-q[0]))>1);
-      if(!quad || originOf((await this.chrome.tabs.get(tabId)).url)!==GOOGLE_ORIGIN) return false;
+  async activateGoogle(email,expectedKind){
+    const status=await this.googleStatus(email);
+    if(!status||status.kind!==expectedKind||!['account','continue'].includes(expectedKind))return false;
+    const target=await this.googleEvaluate(status.tabId,{mode:'element',email,expectedKind},false);
+    if(!target?.objectId)return false;
+    try{
+      const box=await this.send({tabId:status.tabId},'DOM.getBoxModel',{objectId:target.objectId});
+      const quad=box.model?.border;if(!quad||quad.length<8)return false;
       const point={x:(quad[0]+quad[2]+quad[4]+quad[6])/4,y:(quad[1]+quad[3]+quad[5]+quad[7])/4};
-      this.stopCheck();
-      await this.send(source,'Input.dispatchMouseEvent',{type:'mouseMoved',...point});
-      await this.send(source,'Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
-      await this.send(source,'Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+      await this.send({tabId:status.tabId},'Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+      await this.send({tabId:status.tabId},'Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+      await this.send({tabId:status.tabId},'Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
       return true;
-    } finally { await this.send(source,'Runtime.releaseObject',{objectId:object.objectId}).catch(()=>{}); }
+    }finally{await this.send({tabId:status.tabId},'Runtime.releaseObject',{objectId:target.objectId}).catch(()=>{});}
+  }
+
+  async selectAssociatedGoogleTab(parentTabId,timeout=12000){
+    const end=Date.now()+timeout;
+    while(Date.now()<end){
+      this.stopCheck();
+      for(const tabId of this.owned){
+        const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
+        const associated=tabId===parentTabId||tab?.openerTabId===parentTabId;
+        if(!associated||originOf(tab?.url||tab?.pendingUrl)!==GOOGLE_ORIGIN)continue;
+        await this.chrome.tabs.update(tabId,{active:true});
+        this.authTabIds.add(tabId);this.authReturnTabId=parentTabId;this.currentTabId=tabId;
+        return {tabId,parentTabId,associated:true,selected:true};
+      }
+      await delay(120);
+    }
+    return null;
   }
 
   async markGoogleReturned() {
-    for(const tabId of this.owned) {
+    for(const tabId of this.authTabIds) {
       const tab=await this.chrome.tabs.get(tabId).catch(()=>null);
       if(originOf(tab?.url)===GOOGLE_ORIGIN)this.finishedGoogleTabs.add(tabId);
     }
+    if(this.authReturnTabId&&this.allowed((await this.chrome.tabs.get(this.authReturnTabId).catch(()=>({url:''}))).url))this.currentTabId=this.authReturnTabId;
   }
 
   async humanState() {
@@ -549,13 +682,13 @@ export class BrowserDriver {
     await this.send(source,'Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
   }
 
-  async verifySelection(context,target,value,mode='verifyValue') {
+  async verifySelection(context,target,value,mode='verifyValue',type) {
     let current=context,stable=0;
     const end=Date.now()+3000;
     while(Date.now()<end) {
       this.stopCheck();
       let result;
-      try { result=await this.evaluate(current,{mode,target,value}); }
+        try { result=await this.evaluate(current,{mode,target,value,type}); }
       catch {
         const replacement=(await this.contexts()).find(c=>c.tabId===context.tabId && (!context.frameId || c.frameId===context.frameId));
         if(replacement)current=replacement;
@@ -563,6 +696,22 @@ export class BrowserDriver {
       stable=result?.ok?stable+1:0;
       if(stable>=2)return true;
       await delay(150);
+    }
+    return false;
+  }
+
+  async verifyCheckboxState(context,target,checked,{timeout=3000}={}){
+    let current=context;const end=Date.now()+timeout;
+    while(Date.now()<end){
+      this.stopCheck();
+      try{
+        const result=await this.evaluate(current,{mode:'check',target,checked});
+        if(result?.ok&&result.checked===checked)return true;
+      }catch{
+        const replacement=(await this.contexts()).find(c=>c.tabId===context.tabId&&(!context.frameId||c.frameId===context.frameId));
+        if(replacement)current=replacement;
+      }
+      await delay(120);
     }
     return false;
   }
@@ -754,10 +903,32 @@ export class BrowserDriver {
   async choosePlatformOptions(step,value,context) {
     const items=Array.isArray(value)?value:[value];
     const spec=step.choice||{};
+    let opened=false;
+    const openHuntsOptions={
+      'openhunts-category':['APIs & Integrations','AR/VR','Artificial Intelligence','Blockchain & Crypto','Business Analytics','CMS & No-Code','Data Science & Analytics','Databases','Design Tools','Developer Tools','DevOps & Cloud','E-commerce','Education Tech','Finance & FinTech','Gaming Tech','Graphics & Illustration','Green Tech','Hardware','Health Tech','Internet of Things (IoT)','Machine Learning','Marketing Tools','Mobile Development','Natural Language Processing','Open Source','Platforms','Productivity','Prototyping','Robotics','SaaS','Sales Tools'],
+      'openhunts-platform':['Web','Mobile','Desktop','API','Other'],
+      'openhunts-pricing':['Free','Freemium','Paid'],
+    };
+    if(openHuntsOptions[spec.kind]){
+      if(items.some(item=>!openHuntsOptions[spec.kind].includes(item)))throw new RunnerError('The saved OpenHunts value is not one of the supported website options.','VALUE_REJECTED');
+      if(spec.kind==='openhunts-category'&&(items.length<1||items.length>3))throw new RunnerError('Choose between one and three supported OpenHunts categories.','VALUE_REJECTED');
+      if(spec.kind==='openhunts-platform'&&!items.length)throw new RunnerError('Choose at least one supported OpenHunts platform.','VALUE_REJECTED');
+      if(spec.kind==='openhunts-pricing'&&items.length!==1)throw new RunnerError('Choose exactly one OpenHunts pricing model.','VALUE_REJECTED');
+    }
     for(const item of items) {
       if(typeof item!=='string'||!item.trim())throw new RunnerError('Enter the exact website option label.','VALUE_REJECTED');
-      const query={mode:'platformChoice',kind:spec.kind,scope:spec.scope,target:step.target,value:item};
+      let query={mode:'platformChoice',kind:spec.kind,scope:spec.scope,target:spec.optionTargets?.[item]||step.target,value:item};
       let state=await this.evaluate(context,query);
+      if(!state?.found&&!opened&&spec.openTarget){
+        const trigger=await this.waitTarget(spec.openTarget,{timeout:8000});
+        await this.click(trigger.context,spec.openTarget,trigger.result);
+        opened=true;
+        state=await this.evaluate(context,query);
+      }
+      if(!state?.found&&spec.optionFallbackTargets?.[item]){
+        query={...query,target:spec.optionFallbackTargets[item]};
+        state=await this.evaluate(context,query);
+      }
       if(spec.kind==='findasaas-category'&&(await this.evaluate(context,{mode:'findasaasGroupState',kind:'category',value:item}))?.added)continue;
       if(state?.selected)continue;
       if(!state?.found&&spec.open){
@@ -800,17 +971,31 @@ export class BrowserDriver {
       await this.send(source,'Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
       await this.send(source,'Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
       if(spec.kind==='findasaas-category'&&!await this.verifyFindasaasGroup('category',item,context))throw new RunnerError('The website did not retain the selected category.','VALUE_REJECTED');
-      if(state.stateKnown&&!spec.navigation&&spec.kind!=='findasaas-category') {
+      if((state.stateKnown||spec.verifySelected)&&!spec.navigation&&spec.kind!=='findasaas-category') {
         const until=Date.now()+2500;
         let after;
         do{this.stopCheck();after=await this.evaluate(context,query).catch(()=>null);if(after?.selected)break;await delay(120);}while(Date.now()<until);
         if(!after?.selected)throw new RunnerError('The website did not retain the selected option.','VALUE_REJECTED');
       }
     }
+    if(openHuntsOptions[spec.kind]){
+      const groupKind=spec.kind;
+      const state=await this.evaluate(context,{mode:'openhuntsGroupState',kind:groupKind});
+      if(!state?.ok)throw new RunnerError('OpenHunts selection state could not be verified.','VALUE_REJECTED');
+      const wanted=items.map(item=>item.toLocaleLowerCase('en-US'));
+      const selected=(state.labels||[]).map(label=>String(label).trim().toLocaleLowerCase('en-US'));
+      if(groupKind==='openhunts-category'&&(selected.length<1||selected.length>3||wanted.some(label=>!selected.includes(label))))throw new RunnerError('OpenHunts must retain one to three requested categories.','VALUE_REJECTED');
+      if(groupKind==='openhunts-platform'&&(!selected.length||wanted.some(label=>!selected.includes(label))))throw new RunnerError('OpenHunts did not retain the requested platform types.','VALUE_REJECTED');
+      if(groupKind==='openhunts-pricing'&&(selected.length!==1||!selected.includes(wanted[0])))throw new RunnerError('OpenHunts did not retain exactly the requested pricing model.','VALUE_REJECTED');
+    }
     return {selectionVerified:true};
   }
 
   async submitAndVerify(step,context) {
+    if(step.siteAction==='openhunts-submit'){
+      const gate=await this.evaluate(context,{mode:'openhuntsSubmitGate'});
+      if(!gate?.ok||!gate.requiredValid||!gate.freePackageSelected||!gate.weekSelected||!gate.weekAvailable)throw new RunnerError('OpenHunts final submission is blocked until required fields, the Free $0 package, and an available week are verified.','VALUE_REJECTED');
+    }
     if(step.siteAction==='findasaas-create'){
       const validation=await this.evaluate(context,{mode:'formValidation',target:step.target});
       if(validation?.invalid?.length)throw new RunnerError('FindASaaS validation is blocking '+validation.invalid.join(', ')+'.','VALUE_REJECTED');
@@ -835,8 +1020,43 @@ export class BrowserDriver {
     throw new RunnerError('The submit button was clicked but the site did not show a recognized receipt. Check the listing before retrying.','SUBMISSION_UNCERTAIN');
   }
 
+  async scanOpenHuntsFreeWeeks(context){
+    let state=await this.evaluate(context,{mode:'openhuntsFreeSlotState'});
+    if(!state?.ok)throw new RunnerError('OpenHunts free-slot detection could not identify the Free $0 package.','OPENHUNTS_SLOT_DETECTION',{reason:state?.reason||'free_package_missing'});
+    if(!state.packageSelected){const pkg=await this.waitTarget('openhunts=free-package',{timeout:5000});await this.click(pkg.context,'openhunts=free-package',pkg.result);}
+    state=await this.evaluate(context,{mode:'openhuntsFreeSlotState'});
+    if(!state?.packageSelected)throw new RunnerError('OpenHunts did not retain the Free $0 package selection.','VALUE_REJECTED');
+    if(!state.triggerOpen){const trigger=await this.waitTarget('openhunts=free-week-trigger',{timeout:8000});await this.click(trigger.context,'openhunts=free-week-trigger',trigger.result);}
+    const collected=new Map();let stableBottom=0,lastSize=-1;
+    for(let i=0;i<40;i++){
+      this.stopCheck();state=await this.evaluate(context,{mode:'openhuntsFreeSlotState'});
+      if(!state?.ok||!state.weekState?.ok)throw new RunnerError('OpenHunts Select week dropdown failed to load; availability was not determined.','OPENHUNTS_SLOT_DETECTION',{reason:state?.weekState?.reason||'dropdown_load_failed'});
+      for(const option of state.weekState.options||[])if(option.label)collected.set(option.label,option);
+      if(state.weekState.atBottom){stableBottom=collected.size===lastSize?stableBottom+1:0;if(stableBottom>=2)break;}
+      lastSize=collected.size;
+      await this.evaluate(context,{mode:'openhuntsFreeSlotState',action:'scroll'});
+      await delay(180);
+    }
+    if(!state?.weekState?.atBottom)throw new RunnerError('OpenHunts week list did not finish loading after bounded scrolling.','OPENHUNTS_SLOT_DETECTION',{reason:'week_list_not_exhausted'});
+    const available=[...collected.values()].filter(option=>!option.disabled&&!option.full);
+    if(!collected.size)throw new RunnerError('OpenHunts week dropdown loaded no options; availability was not determined.','OPENHUNTS_SLOT_DETECTION',{reason:'empty_week_dropdown'});
+    if(!available.length)throw new RunnerError('No free slots currently available.','NO_FREE_SLOT');
+    const dateValue=label=>{const dateMatch=String(label).match(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,?\s+\d{4})?|\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/);return dateMatch?Date.parse(dateMatch[0]):NaN;};
+    const dated=available.map(option=>({option,date:dateValue(option.label)}));
+    if(dated.some(item=>!Number.isFinite(item.date)))throw new RunnerError('OpenHunts showed available weeks but their order could not be verified.','OPENHUNTS_SLOT_DETECTION',{reason:'week_order_unverified'});
+    dated.sort((a,b)=>a.date-b.date);
+    const earliest=dated[0].option;
+    const target=`openhunts=free-option:${encodeURIComponent(earliest.label)}`;
+    const option=await this.waitTarget(target,{timeout:5000});
+    await this.click(option.context,target,option.result);
+    const end=Date.now()+5000;
+    while(Date.now()<end){this.stopCheck();state=await this.evaluate(context,{mode:'openhuntsFreeSlotState'});if(state?.selectedWeek?.label===earliest.label)return {freePackageVerified:true,selectionVerified:true,freeSlotsAvailable:true,scheduledWeek:earliest.label};await delay(120);}
+    throw new RunnerError('OpenHunts did not retain the selected free launch week.','VALUE_REJECTED');
+  }
+
   async execute(step, value, found, fetchAsset) {
     if(isRecordedDecision(step))value=step.value;
+    if(step.siteAction==='free-slot-scan')return this.scanOpenHuntsFreeWeeks(found.context);
     if(step.siteAction==='betterlaunch-open-form'){
       const existing=await this.find('betterlaunch=product-form');
       if(existing.context)return {productFormVerified:true,alreadyOpen:true};
@@ -932,7 +1152,7 @@ export class BrowserDriver {
     const {context, result: metadata} = match;
     if(step.expectedType && (metadata.type!==step.expectedType || (metadata.matches!==undefined&&metadata.matches!==1)))throw new RunnerError('The recorded field no longer matches the expected input type.','TARGET_CHANGED');
     if(step.op==='chooseOptions')return this.choosePlatformOptions(step,value,context);
-    if(['confirmed-submit','findasaas-create'].includes(step.siteAction))return this.submitAndVerify(step,context);
+    if(['confirmed-submit','findasaas-create','openhunts-submit'].includes(step.siteAction))return this.submitAndVerify(step,context);
     if(step.siteAction==='noonlaunch-product-next'){
       await this.click(context,step.target,metadata);
       await this.waitTarget('noonlaunch=plan',{timeout:20000});
@@ -1038,11 +1258,28 @@ export class BrowserDriver {
       return {valueVerified:true,featureCount:value.length,control:'feature-list'};
     }
     if (step.op === 'click' || step.op === 'hover') {
-      const result = await this.click(context, step.target, metadata, step.op === 'hover', step.clickCount);
+      const isBetterLaunchEntry=step.id==='betterlaunch-login-entry'&&this.primaryOrigin.replace('://www.', '://')==='https://betterlaunch.co';
+      const target=isBetterLaunchEntry&&found?.matchedTarget?found.matchedTarget:step.target;
+      const result = await this.click(context, target, metadata, step.op === 'hover', step.clickCount);
       await this.settle(context.tabId);
+      if(isBetterLaunchEntry){
+        const googleTabId=await this.waitForAssociatedGoogleTab(context.tabId);
+        const details={tabId:context.tabId,selectorAttempted:found?.attempts||[{selector:target,matchedElementCount:found?.result?.matches||1}],matchedSelector:target,matchedElementCount:found?.result?.matches||1,clickResult:result?.transport||'clicked',navigationOutcome:googleTabId?'google-tab-opened':'no-google-navigation-observed-yet',googleTabId};
+        console.info('[BetterLaunch step 2]',JSON.stringify({event:'click_completed',...details}));
+        return {...result,...details};
+      }
+      if(step.siteAction==='directree-google-entry'){
+        const selected=await this.selectAssociatedGoogleTab(context.tabId);
+        if(!selected)throw new RunnerError('Directree did not open a Google authentication tab associated with this submission.','AUTH_TAB_NOT_FOUND',{parentTabId:context.tabId});
+        return {...result,...selected,handledBy:'shared-google-auth'};
+      }
       return result;
     }
     if (step.op === 'fill' || step.op === 'select' || step.op === 'type') {
+      if(step.op!=='select'){
+        const existing=await this.evaluate(context,{mode:'verifyValue',target:step.target,value,type:metadata.type}).catch(()=>null);
+        if(existing?.ok)return {control:'existing-value',valueVerified:true,alreadySet:true,targetLabel:metadata.label};
+      }
       let result;
       if (step.op === 'type' || metadata.editable) {
         const focus = await this.evaluate(context, {mode: 'focus', target: step.target, selectAll: true});
@@ -1059,9 +1296,8 @@ export class BrowserDriver {
         this.lastSelection={target:step.target,label:Array.isArray(value)?value.join(', '):String(value)};
         return {control:'native-select',valueVerified:true,selectionVerified:true,recordedOption:this.lastSelection.label,targetLabel:metadata.label};
       }
-      await delay(120);
-      const verified = metadata.type==='number' ? {ok:await this.verifySelection(context,step.target,value)} : await this.evaluate(context, {mode: 'verifyValue', target: step.target, value});
-      if (!verified?.ok) throw new RunnerError('The entered value did not persist in the field. The recording stopped here.', 'VALUE_REJECTED');
+      const verified=await this.verifySelection(context,step.target,value,'verifyValue',metadata.type);
+      if (!verified) throw new RunnerError('The entered value did not persist in the field after the website finished rendering. The recording stopped here.', 'VALUE_REJECTED');
       return {control: result.control || step.op, valueVerified: true, targetLabel: metadata.label};
     }
     if (step.op === 'check' || step.op === 'uncheck') {
@@ -1069,21 +1305,19 @@ export class BrowserDriver {
       const before = await this.evaluate(context, {mode: 'check', target: step.target, checked});
       if (!before?.ok) throw new RunnerError(before?.reason || 'Checkbox target is invalid.', 'VALUE_REJECTED');
       if (before.shouldClick) await this.click(context, step.target, metadata);
-      const after = await this.evaluate(context, {mode: 'check', target: step.target, checked});
-      if (!after?.ok || after.checked !== checked) throw new RunnerError('The checkbox state did not persist.', 'VALUE_REJECTED');
+      const retained=await this.verifyCheckboxState(context,step.target,checked);
+      if (!retained) throw new RunnerError('The checkbox state did not persist after the website finished rendering.', 'VALUE_REJECTED');
       return {checked, alreadySet: !before.shouldClick};
     }
     if (step.op === 'upload') {
-      if(step.siteAction==='betterlaunch-logo-upload'&&found?.betterLaunchLogoPending){const state=await this.waitBetterLaunchLogoReady();return {uploadAssigned:true,logoPreviewVerified:true,confirmationDialogReady:true,alreadyPending:true,alreadyApplied:Boolean(state.alreadyApplied)};}
-      if(step.siteAction==='betterlaunch-logo-upload'&&found?.betterLaunchLogoApplied)return {uploadAssigned:true,logoApplied:true,alreadyApplied:true};
-      const assets = Array.isArray(value) ? value : [value];
-      const files = [];
-      for (const asset of assets) files.push(await fetchAsset(asset));
       if(step.siteAction==='betterlaunch-logo-upload'){
+        if(found?.betterLaunchLogoApplied)return {uploadAssigned:true,logoApplied:true,alreadyApplied:true};
         const before=await this.betterLaunchLogoState();
-        if(before.dialogVisible||before.files?.length){const state=await this.waitBetterLaunchLogoReady();return {uploadAssigned:true,logoPreviewVerified:true,confirmationDialogReady:true,alreadyPending:true,alreadyApplied:Boolean(state.alreadyApplied)};}
         if(before.logoApplied)return {uploadAssigned:true,logoApplied:true,alreadyApplied:true};
+        if(before.dialogVisible||before.files?.length){const state=await this.waitBetterLaunchLogoReady();return {uploadAssigned:true,logoPreviewVerified:true,confirmationDialogReady:true,alreadyPending:true,...await this.confirmBetterLaunchLogo(state)};}
         if(before.error)throw new RunnerError('BetterLaunch shows a logo upload error.','UPLOAD_REJECTED');
+        const assets=Array.isArray(value)?value:[value],files=[];
+        for(const asset of assets)files.push(await fetchAsset(asset));
         const assigned=await this.evaluate(context,{mode:'upload',target:step.target,files});
         if(!assigned?.ok)throw new RunnerError(assigned?.reason||'The BetterLaunch logo could not be assigned.','UPLOAD_REJECTED');
         const end=Date.now()+15000;
@@ -1091,12 +1325,15 @@ export class BrowserDriver {
           this.stopCheck();
           const state=await this.betterLaunchLogoState();
           if(state.error)throw new RunnerError('BetterLaunch rejected the product logo.','UPLOAD_REJECTED');
-          if(state.dialogVisible&&state.previewVisible&&state.confirmVisible)return {fileCount:files.length,uploadAssigned:true,logoPreviewVerified:true,confirmationDialogReady:true,transport:'saved product asset → existing Chrome file upload'};
+          if(state.dialogVisible&&state.previewVisible&&state.confirmVisible)return {fileCount:files.length,uploadAssigned:true,logoPreviewVerified:true,confirmationDialogReady:true,...await this.confirmBetterLaunchLogo(state),transport:'saved product asset → existing Chrome file upload'};
           if(!state.dialogVisible&&state.logoApplied)return {fileCount:files.length,uploadAssigned:true,logoApplied:true,alreadyApplied:true,transport:'saved product asset → existing Chrome file upload'};
           await delay(250);
         }
         throw new RunnerError('BetterLaunch did not show the uploaded logo preview and confirmation dialog.','UPLOAD_REJECTED');
       }
+      const assets = Array.isArray(value) ? value : [value];
+      const files = [];
+      for (const asset of assets) files.push(await fetchAsset(asset));
       const imagePayload={mode:'findasaasImageState',kind:step.imageKind,target:step.target};
       const before=step.siteAction==='findasaas-image-upload'?await this.evaluate(context,imagePayload).catch(()=>null):null;
       const result = await this.evaluate(context, {mode: 'upload', target: step.target, files});
@@ -1162,6 +1399,21 @@ export class BrowserDriver {
       await delay(200);
     }
     throw new RunnerError('BetterLaunch did not show a verifiable logo preview and confirmation dialog.','UPLOAD_REJECTED');
+  }
+
+  async confirmBetterLaunchLogo(state){
+    if(state?.alreadyApplied||(!state?.dialogVisible&&state?.logoApplied))return {logoApplied:true,confirmationAlreadyComplete:true};
+    if(!state?.dialogVisible||!state?.previewVisible||!state?.confirmVisible)throw new RunnerError('BetterLaunch did not show a verifiable logo preview and confirmation dialog.','UPLOAD_REJECTED');
+    const confirmation=await this.waitTarget(BETTERLAUNCH_LOGO_CONFIRM_PRIMARY,{timeout:5000,fallbackTargets:['betterlaunch=logo-confirm']});
+    await this.click(confirmation.context,BETTERLAUNCH_LOGO_CONFIRM_PRIMARY,confirmation.result);
+    const end=Date.now()+15000;
+    while(Date.now()<end){
+      this.stopCheck();state=await this.betterLaunchLogoState();
+      if(state.error)throw new RunnerError('BetterLaunch rejected the product logo.','UPLOAD_REJECTED');
+      if(!state.dialogVisible&&state.logoApplied)return {logoApplied:true,confirmationVerified:true};
+      await delay(200);
+    }
+    throw new RunnerError('BetterLaunch logo confirmation was clicked, but the applied logo could not be verified.','UPLOAD_REJECTED');
   }
 
   async success(rule) {

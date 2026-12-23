@@ -5,7 +5,8 @@
  */
 export const GOOGLE_ORIGIN = 'https://accounts.google.com';
 export function googleTask(p) {
-  const manual = (reason,attention=false) => p.mode === 'element' ? null : {kind:'manual',reason,...(attention?{attention}: {})};
+  const inferStage=reason=>/account|requested account|select|chooser/i.test(reason)?'account':/permission|consent|continue|access/i.test(reason)?'consent':/verification|password|captcha|security|challenge/i.test(reason)?'verification':'redirect';
+  const manual = (reason,attention=false,stage=inferStage(reason)) => p.mode === 'element' ? null : {kind:'manual',reason,stage,...(attention?{attention}: {})};
   try {
     if (location.origin !== 'https://accounts.google.com' || window.top !== window)
       return manual('Not the top-level Google Accounts page.');
@@ -40,7 +41,7 @@ export function googleTask(p) {
     if (scope && !scope.split(/\s+/).filter(Boolean).every(s=>basicScopes.has(s))) return manual('Review the requested Google permissions yourself.',true);
     const chooser = /accountchooser/i.test(url.pathname) || /\bchoose an account\b/i.test(body);
     const identity = el => String(el.getAttribute('data-identifier') || el.getAttribute('data-email') || el.getAttribute('data-account-email') || '').trim().toLowerCase();
-    const rowFor = el => el.closest('button,[role="button"],[role="link"],a,[data-identifier],[data-email],[data-account-email]') || el.closest('li');
+    const rowFor = el => el.closest('button,[role="button"],[role="link"],a') || el.closest('li') || el.closest('[data-identifier],[data-email],[data-account-email]') || el;
     const accountRows = () => {
       const matches = new Set();
       for (const el of all('[data-identifier],[data-email],[data-account-email],button,[role="button"],[role="link"],a,li')) {
@@ -58,6 +59,12 @@ export function googleTask(p) {
       // Remove nested duplicates only; two distinct account rows are ambiguous.
       return [...matches].filter(el=>![...matches].some(other=>other!==el && other.contains(el)));
     };
+    const exactAccountRow = row => {
+      if(!enabled(row))return false;
+      const id=identity(row),lines=String(row.innerText||'').split(/\n/).map(value=>value.trim().toLowerCase());
+      const addresses=String(row.innerText||'').match(/[^\s<>@]+@[^\s<>@]+\.[a-z0-9.-]+/gi)||[];
+      return (id===email||lines.includes(email))&&(!id||id===email)&&addresses.every(value=>value.toLowerCase()===email);
+    };
     // NoonLaunch may be presented by app name. Only accept that alternate
     // destination when the Google OAuth URL independently names its exact
     // HTTPS callback origin. A brand name alone cannot prove destination.
@@ -73,7 +80,14 @@ export function googleTask(p) {
         const destination=new RegExp('continue to (?:www\\.)?'+host.replace(/\./g,'\\.')+'(?=$|[\\s,/:;!?])','i');
         if(!destination.test(body)&&!(noonlaunch&&(/(?:continue\s+to|sign\s*in\s+to)\s+(?:https?:\/\/)?(?:www\.)?noonlaunch\.com(?=$|[\s,/:;!?])/i.test(body)||noonNamed)))return manual('Check the Google account chooser destination yourself.');
       }
-      const matches = accountRows();
+      let matches = accountRows();
+      if(matches.length===0){
+        // This historical locator is a fallback only. The containing account
+        // row must still expose the exact requested email before it is used.
+        const recorded=document.evaluate('//*[@id="yDmH0d"]/c-wiz/main/div[2]/div/div/div/span/section/div/div/div/div/ul/li/div/div/div/div[2]/div[2]',document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue;
+        const row=recorded&&rowFor(recorded);
+        if(exactAccountRow(row))matches=[row];
+      }
       if (matches.length !== 1) return manual('The requested account is absent or ambiguous. Select or add it yourself.',true);
       kind='account'; target=matches[0];
     } else {
@@ -91,7 +105,12 @@ export function googleTask(p) {
       if (!scope && !splitIdentity && !/\b(?:name(?:,| and)\s*(?:email|profile)|email(?: address)?(?:,| and)\s*(?:name|profile)|basic profile|basic account information|name,\s*email(?: address)? and profile picture)\b/i.test(body))
         return manual('Google sign-in permissions could not be confirmed as basic identity information.');
       const label = el=>normalize(el.getAttribute('aria-label') || el.innerText || el.value);
-      const choices = all('button,[role="button"],input[type="submit"]').filter(el=>enabled(el) && /^continue$/i.test(label(el)));
+      let choices = all('button,[role="button"],input[type="submit"]').filter(el=>enabled(el) && /^continue$/i.test(label(el)));
+      if(!choices.length){
+        const recorded=document.evaluate('//*[@id="yDmH0d"]/c-wiz/main/div[3]/div/div/div[2]/div/div/button/div[3]',document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue;
+        const row=recorded&&rowFor(recorded);
+        if(row&&enabled(row)&&/^continue$/i.test(label(row)))choices=[row];
+      }
       if (choices.length > 1) return manual('The Google Continue button is ambiguous.');
       if(choices.length===1){kind='continue';target=choices[0];}
       else kind='continue-absent';

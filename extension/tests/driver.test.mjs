@@ -53,6 +53,16 @@ test('dynamic React field IDs resolve through the saved semantic field label at 
   assert.equal(boolean.target,'boolean=Has Free Plan');assert.equal(boolean.recordedTarget,'id=dynamic_checkbox');
 });
 
+test('Directree step 2 remains a normal click with the corrected selector in older run snapshots',()=>{
+  const original={id:'s2',line:2,op:'click',target:'old-target',siteAction:'platform-google-entry',authBlockId:'auth-s3'};
+  const step=stableSemanticStep({origin:'https://www.directree.io'},original);
+  assert.equal(step.op,'click');
+  assert.equal(step.target,'xpath=/html/body/div[2]/div/div[2]/div/div[2]/button');
+  assert.equal(step.siteAction,'directree-google-entry');
+  assert.equal(step.authBlockId,undefined);
+  assert.equal(original.target,'old-target');
+});
+
 test('TinyLaunch continues an existing maker profile without requesting another handle',async()=>{
   const {driver}=fixture(),calls=[];
   driver.waitTarget=async target=>({context:{tabId:1},result:{target}});
@@ -92,6 +102,51 @@ test('focused typing uses trusted text input on its allowed origin', async () =>
   assert.deepEqual(commands.map(c=>[c.method,c.params.text]),[['Input.insertText','Runtime data']]);
 });
 
+test('fill verifies a React-replaced URL input after reacquiring its context',async()=>{
+  const {driver}=fixture();let current='',fillCalls=0,verifyCalls=0;const contexts=[];
+  driver.contexts=async()=>[{tabId:1,id:9,origin:'https://example.test'}];
+  driver.evaluate=async(context,payload)=>{
+    contexts.push(context.id);
+    if(payload.mode==='fill'){fillCalls++;current='https://tiny.example/';return{ok:true,control:'url'};}
+    if(payload.mode==='verifyValue'){
+      verifyCalls++;
+      if(verifyCalls===2)throw Error('execution context replaced');
+      return{ok:payload.type==='url'&&current==='https://tiny.example/'};
+    }
+    throw Error(`unexpected ${payload.mode}`);
+  };
+  const result=await driver.execute({op:'fill',target:'id=website'},'tiny.example',{context:{tabId:1,id:1},result:{type:'url',label:'Website'}});
+  assert.equal(result.valueVerified,true);assert.equal(fillCalls,1);assert.ok(contexts.includes(9));
+});
+
+test('retrying a fill whose value already persisted does not repeat the input action',async()=>{
+  const {driver}=fixture();let fillCalls=0;
+  driver.evaluate=async(_context,payload)=>{
+    if(payload.mode==='verifyValue')return{ok:true};
+    if(payload.mode==='fill'){fillCalls++;return{ok:true};}
+    throw Error(`unexpected ${payload.mode}`);
+  };
+  const result=await driver.execute({op:'fill',target:'id=website'},'https://tiny.example/',match);
+  assert.equal(result.alreadySet,true);assert.equal(fillCalls,0);
+});
+
+test('checkbox completion reacquires a React-replaced context before accepting its state',async()=>{
+  const {driver}=fixture();let observed=false,afterClick=0,clicks=0;
+  driver.click=async()=>{clicks++;observed=true;};
+  driver.contexts=async()=>[{tabId:1,id:2,origin:'https://example.test'}];
+  driver.evaluate=async(context,payload)=>{
+    assert.equal(payload.mode,'check');
+    if(!observed)return{ok:true,checked:false,shouldClick:true};
+    afterClick++;
+    if(afterClick===1)throw Error('old React context detached');
+    assert.equal(context.id,2);
+    return{ok:true,checked:true,shouldClick:false};
+  };
+  const result=await driver.execute({op:'check',target:'id=terms'},true,{context:{tabId:1,id:1},result:{type:'checkbox'}});
+  assert.equal(result.checked,true);assert.equal(afterClick,2);
+  assert.equal(clicks,1);
+});
+
 test('one literal click produces one trusted press and release', async () => {
   const {driver,commands}=fixture();
   driver.point=async()=>({x:12,y:34});
@@ -125,10 +180,12 @@ test('a hidden file chooser is activated without requesting an OS file path', as
 });
 
 test('runtime form data replaces a recorded sample and must persist', async () => {
-  const {driver}=fixture(); const payloads=[];
-  driver.evaluate=async(_c,p)=>{payloads.push(p);return{ok:true};};
+  const {driver}=fixture(); const payloads=[];let filled=false;
+  driver.evaluate=async(_c,p)=>{payloads.push(p);if(p.mode==='fill'){filled=true;return{ok:true};}return{ok:p.mode==='verifyValue'&&filled};};
   const result=await driver.execute({op:'fill',target:'id=name',value:'Old sample'},'New customer',match);
-  assert.deepEqual(payloads.map(p=>[p.mode,p.value]),[['fill','New customer'],['verifyValue','New customer']]);
+  assert.equal(payloads[0].mode,'verifyValue','a retry first checks whether the requested value is already present');
+  assert.ok(payloads.some(p=>p.mode==='fill'&&p.value==='New customer'));
+  assert.ok(payloads.filter(p=>p.mode==='verifyValue').length>=3,'the replaced DOM is re-read until its value is stable');
   assert.equal(result.valueVerified,true);
 });
 
@@ -309,6 +366,32 @@ test('selectWindow never substitutes an unrelated Chrome tab',async()=>{
   await assert.rejects(driver.execute({op:'switchTab',tabIndex:1,line:12},undefined,null),
     error=>error.code==='TAB_UNAVAILABLE'&&/preceding recorded popup/.test(error.message));
   assert.equal(tabUpdates.length,0);
+});
+
+test('Directree selects only the Google tab opened by its recorded login tab',async()=>{
+  const {driver,chrome}=fixture();
+  const tabs=new Map([[1,{id:1,url:'https://www.directree.io/login'}],
+    [2,{id:2,url:'https://accounts.google.com/v3/signin/accountchooser',openerTabId:1}],
+    [3,{id:3,url:'https://accounts.google.com/v3/signin/accountchooser',openerTabId:88}]]);
+  chrome.tabs.get=async id=>{if(!tabs.has(id))throw Error('Tab absent');return tabs.get(id);};
+  driver.configure({origin:'https://www.directree.io',steps:[]},{tabId:1,tabIds:[1,2]});
+  const result=await driver.selectAssociatedGoogleTab(1,20);
+  assert.deepEqual(result,{tabId:2,parentTabId:1,associated:true,selected:true});
+  assert.equal(driver.currentTabId,2);assert.equal(driver.authReturnTabId,1);
+  const unrelated=new BrowserDriver(chrome);
+  unrelated.configure({origin:'https://www.directree.io',steps:[]},{tabId:1,tabIds:[1,3]});
+  assert.equal(await unrelated.selectAssociatedGoogleTab(1,10),null,'a Google tab opened by another page is not selected');
+});
+
+test('Directree recorded login click switches execution to its newly opened Google tab',async()=>{
+  const {driver,chrome}=fixture();
+  const tabs=new Map([[1,{id:1,url:'https://www.directree.io/login'}]]);
+  chrome.tabs.get=async id=>{if(!tabs.has(id))throw Error('Tab absent');return tabs.get(id);};
+  driver.click=async()=>{const tab={id:2,url:'https://accounts.google.com/v3/signin/accountchooser',openerTabId:1};tabs.set(2,tab);driver.onCreated(tab);};
+  driver.settle=async()=>{};
+  const result=await driver.execute({op:'click',siteAction:'directree-google-entry',target:'xpath=/html/body/div[2]/header/div/div/div/div/button/img'},undefined,{context:{tabId:1},result:{visible:true}});
+  assert.equal(result.handledBy,'shared-google-auth');
+  assert.equal(result.parentTabId,1);assert.equal(driver.currentTabId,2);assert.equal(driver.authReturnTabId,1);
 });
 
 test('closed tab slots stay closed instead of reindexing later popups',async()=>{

@@ -19,6 +19,7 @@ import {PlatformAccountService} from './platforms/auth/accounts.mjs';
 import {isSyntheticPlatformRecipe} from './platforms/is-synthetic.mjs';
 import {encryptCredentialForExtension} from './platforms/auth/credential-transport.mjs';
 import {platformAuthConfiguration,createPlatformAuthAdapter,platformKeyForRecipe} from './platforms/auth/platform-adapters.mjs';
+import {applyAuthTransition,initialAuthState,isTerminalAuthState} from '../extension/src/auth/state-machine.js';
 import {createAppSession,currentUser,createExtensionToken,createExtensionHandoff,refreshExtensionToken,extensionUser,touchExtensionRunner,revokeAppSession,revokeExtensionToken,SESSION_COOKIE,setCookie,clearCookie} from './auth/sessions.mjs';
 import {hashPassword,verifyPassword,validateCredentials,validateSignupInput,validateUsername} from './auth/passwords.mjs';
 import {startGoogleAuth,finishGoogleAuth} from './auth/google-oauth.mjs';
@@ -35,7 +36,8 @@ import {configureShipgrowth,patchShipgrowthAuth} from './platforms/adapters/site
 import {patchFindasaas,patchFindasaasSubmission} from './platforms/adapters/sites/findasaas.mjs';
 
 import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflow,fixBetterLaunchWorkflowV224,stripBetterLaunchOriginalSubmit} from './platforms/adapters/sites/submission-platforms.mjs';
-import {fixBetterLaunchFinalAction,fixDirectreeSharedGoogleAuth,fixFindasaasAuthRecovery,configureCurateclickFreeSlots,fixOpenHuntsSubmission,fixSubmissionExecutionV1} from './platforms/adapters/sites/targeted-workflow-fixes.mjs';
+import {fixBetterLaunchFinalAction,fixDirectreeSharedGoogleAuth,fixFindasaasAuthRecovery,configureCurateclickFreeSlots,fixOpenHuntsSubmission,fixSubmissionExecutionV1,fixTryLaunchActionSelectors,fixGoogleExecutionSequenceV1,fixBetterLaunchGoogleEntryV2,fixDirectreeStep2ClickV2} from './platforms/adapters/sites/targeted-workflow-fixes.mjs';
+import {syncRecordingToPrisma,syncRevisionToPrisma} from './recordings/prisma-recordings.mjs';
 
 export const VERSION = '2.1.0';
 const COMPILER_VERSION = 2;
@@ -43,6 +45,13 @@ const COMPILER_VERSION = 2;
 export const ROOT = existsSync(join(process.cwd(),'recordings','archive','source.uiv.txt')) ? process.cwd() : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const now = () => new Date().toISOString();
 const copy = value => structuredClone(value);
+function canonicalLocalOrigin(value){
+  try{
+    const url=new URL(value);
+    if(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname))return `http://127.0.0.1:${url.port||'80'}`;
+    return url.origin;
+  }catch{return String(value||'');}
+}
 const terminal = new Set(['completed', 'verified', 'pending_verification', 'cancelled', 'skipped']);
 const eventKinds = new Set(['started','step_started','step_completed','paused','failed','completed','verified','pending_verification','cancelled','info']);
 const media = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.json':'application/json; charset=utf-8', '.txt':'text/plain; charset=utf-8' };
@@ -142,7 +151,7 @@ function canSkip(run) {
 }
 function runSummary(run) {
   const signin=run.signin?{mode:run.signin.mode,alreadyLoggedIn:run.signin.alreadyLoggedIn,method:run.signin.method,email:''}:null;
-  return { skippedCount:run.events.filter(e=>e.kind==='step_skipped').length,canSkip:canSkip(run), id:run.id, recipeId:run.recipeId, recipeName:run.recipeName, status:run.status, cursor:run.cursor, totalSteps:run.steps.length, stepCount:run.steps.length, currentStep:currentStep(run), createdAt:run.createdAt, updatedAt:run.updatedAt, lastError:clientError(run), activeStep:run.activeStep?{index:run.activeStep.index,startedAt:run.activeStep.startedAt}:null, pendingIndex:run.activeStep?.index, pauseReason:run.pauseReason, control:run.control, tabId:run.tabId, resultUrl:run.resultUrl,confirmationText:run.confirmationText||null,signin,requiresRestart:!!run.requiresRestart };
+  return { skippedCount:run.events.filter(e=>e.kind==='step_skipped').length,canSkip:canSkip(run), id:run.id, recipeId:run.recipeId, recipeName:run.recipeName, status:run.status, cursor:run.cursor, totalSteps:run.steps.length, stepCount:run.steps.length, currentStep:currentStep(run), createdAt:run.createdAt, updatedAt:run.updatedAt, lastError:clientError(run), activeStep:run.activeStep?{index:run.activeStep.index,startedAt:run.activeStep.startedAt}:null, pendingIndex:run.activeStep?.index, pauseReason:run.pauseReason, control:run.control, tabId:run.tabId, resultUrl:run.resultUrl,confirmationText:run.confirmationText||null,signin,authState:run.authState||null,requiresRestart:!!run.requiresRestart };
 }
 function clientRecipe(recipe) {
   return {...recipeSummary(recipe),formProfile:recipe.formProfile||null,layout:recipe.layout||(recipe.formProfile==='aipulse-v140'?'single':'grid'),signinRequired:recipe.signinRequired!==false,signinMethods:recipe.signinMethods,fields:recipe.fields.map(f=>{const {id,label,type,required,multiple,maxItems,maxFileBytes,allowBlankRows,mustAccept,help,fixedValue,defaultValue,widget,options,visibleWhen,transform,validation}=f;return {id,label,type,required,multiple,maxItems,maxFileBytes,allowBlankRows,mustAccept,help,fixedValue,defaultValue,widget,options,visibleWhen,transform,validation,productKey:mappingKey(f,recipe)}}),savedValues:copy(recipe.savedValues),valuesSavedAt:recipe.valuesSavedAt||null,signinPreferences:copy(recipe.signinPreferences||null)};
@@ -572,19 +581,30 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
   const hasScopedWorkflowUpdate=Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(
     recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchVerifiedFinalV221||
     recipe.formProfile==='findasaas-v150'&&!recipe.findasaasAuthRecoveryV221||
-    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeSharedGoogleV221||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&recipe.steps?.length===11&&recipe.steps?.[1]?.target==='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button'&&!recipe.directreeSharedGoogleV221||
     new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='curateclick.com'&&!recipe.curateclickFreeSlotsV221||
     new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='openhunts.com'&&!recipe.openHuntsSubmissionV1||
-    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeExecutionV1||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='trylaunch.ai'&&!recipe.tryLaunchActionSelectorsV1||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&recipe.steps?.length===11&&recipe.steps?.[1]?.target==='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button'&&!recipe.directreeExecutionV1||
+    recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchGoogleExecutionV1||
+    new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&recipe.steps?.length===11&&(!recipe.directreeGoogleExecutionV1||!recipe.directreeStep2ClickV2)||
     ['noonlaunch.com','tinystartups.com','tinylaunch.com','trylaunch.ai'].includes(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase())&&!recipe.submissionExecutionV1
   ));
   if(seed&&hasScopedWorkflowUpdate){
-    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&!recipe.directreeExecutionV1||['noonlaunch.com','tinystartups.com','tinylaunch.com','trylaunch.ai'].includes(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase())&&!recipe.submissionExecutionV1))){
+    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchGoogleExecutionV1||new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&recipe.steps?.length===11&&(!recipe.directreeGoogleExecutionV1||!recipe.directreeStep2ClickV2)))){
+      try{await writeFile(join(store.directory,'store.before-google-execution-sequence-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+      catch(error){if(error.code!=='EEXIST')throw error;}
+    }
+    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='directree.io'&&recipe.steps?.length===11&&recipe.steps?.[1]?.target==='xpath=/html/body/div[2]/div/div[2]/div/div[2]/button'&&!recipe.directreeExecutionV1||['noonlaunch.com','tinystartups.com','tinylaunch.com','trylaunch.ai'].includes(new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase())&&!recipe.submissionExecutionV1))){
       try{await writeFile(join(store.directory,'store.before-submission-execution-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
       catch(error){if(error.code!=='EEXIST')throw error;}
     }
     if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='openhunts.com'&&!recipe.openHuntsSubmissionV1)){
       try{await writeFile(join(store.directory,'store.before-openhunts-submission-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+      catch(error){if(error.code!=='EEXIST')throw error;}
+    }
+    if(Object.values(store.data.recipes).some(recipe=>!recipe.archived&&new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()==='trylaunch.ai'&&!recipe.tryLaunchActionSelectorsV1)){
+      try{await writeFile(join(store.directory,'store.before-trylaunch-action-selectors-v1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
       catch(error){if(error.code!=='EEXIST')throw error;}
     }
     try{await writeFile(join(store.directory,'store.before-targeted-platform-workflows-v2.2.1.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
@@ -594,7 +614,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       for(const recipe of Object.values(data.recipes)){
         if(recipe.archived)continue;
         const previous=copy(recipe);
-        const changed=fixBetterLaunchFinalAction(recipe)||fixFindasaasAuthRecovery(recipe)||fixDirectreeSharedGoogleAuth(recipe)||configureCurateclickFreeSlots(recipe)||fixOpenHuntsSubmission(recipe)||fixSubmissionExecutionV1(recipe);
+        const changed=fixGoogleExecutionSequenceV1(recipe)||fixDirectreeStep2ClickV2(recipe)||fixBetterLaunchFinalAction(recipe)||fixFindasaasAuthRecovery(recipe)||fixDirectreeSharedGoogleAuth(recipe)||configureCurateclickFreeSlots(recipe)||fixOpenHuntsSubmission(recipe)||fixSubmissionExecutionV1(recipe)||fixTryLaunchActionSelectors(recipe);
         if(!changed)continue;
         data.recipeVersions||={};
         data.recipeVersions[`${recipe.id}:${previous.revision}`]||=previous;
@@ -607,6 +627,40 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
         appendInfo(run,run.lastError);
       }
     });
+  }
+  if(seed&&isPostgresConfigured()){
+    const prisma=await getPrisma();
+    for(const recipe of Object.values(store.data.recipes)){
+      if(recipe.archived||new URL(recipe.origin||recipe.startUrl).hostname.replace(/^www\./,'').toLowerCase()!=='directree.io'||!recipe.directreeStep2ClickV2)continue;
+      const previous=store.data.recipeVersions?.[`${recipe.id}:${Number(recipe.revision)-1}`];
+      if(previous)await syncRevisionToPrisma(prisma,recipe.id,previous);
+      await syncRecordingToPrisma(prisma,recipe);
+    }
+  }
+  // BetterLaunch step 2 only: repair the active click selector without changing
+  // any other operation or replaying older workflow migrations.
+  if(seed&&Object.values(store.data.recipes).some(recipe=>!recipe.archived&&recipe.formProfile==='betterlaunch-submission'&&!recipe.betterLaunchGoogleEntryV2)){
+    try{await writeFile(join(store.directory,'store.before-betterlaunch-google-entry-v2.json'),JSON.stringify(store.data,null,2),{mode:0o600,flag:'wx'});}
+    catch(error){if(error.code!=='EEXIST')throw error;}
+    const changed=[];
+    await store.mutate(data=>{
+      data.recipeVersions||={};
+      for(const recipe of Object.values(data.recipes)){
+        if(recipe.archived||recipe.formProfile!=='betterlaunch-submission'||recipe.betterLaunchGoogleEntryV2)continue;
+        const previous=copy(recipe);
+        if(!fixBetterLaunchGoogleEntryV2(recipe))continue;
+        data.recipeVersions[`${recipe.id}:${previous.revision}`]||=previous;
+        recipe.updatedAt=now();
+        changed.push({recipe:copy(recipe),previous});
+      }
+    });
+    if(changed.length&&isPostgresConfigured()){
+      const prisma=await getPrisma();
+      for(const item of changed){
+        await syncRevisionToPrisma(prisma,item.recipe.id,item.previous);
+        await syncRecordingToPrisma(prisma,item.recipe);
+      }
+    }
   }
   let workspace=null;
   async function getWorkspace(){if(!workspace)workspace=(async()=>{if(isPostgresConfigured())return PrismaWorkspaceDatabase.open(store.directory,ROOT);const {WorkspaceDatabase}=await import('./workspace/database.mjs');return new WorkspaceDatabase(store.directory,ROOT);})().catch(error=>{workspace=null;throw error;});return workspace;}
@@ -647,12 +701,13 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           if(['findasaas-v150','curateclick-v210','shipgrowth-v210','noonlaunch-v210'].includes(recipe.formProfile)&&signin.firstTime===undefined)signin={...signin,firstTime:false};
           let steps;
           try {steps=expandRecordedRepeats(recipe,values);}catch(error){throw httpError(422,error.message);}
-          const run={id:`run_${randomUUID()}`,compilerVersion:COMPILER_VERSION,bindingVersion:2,recipeId:recipe.id,recipeName:recipe.name,recipeRevision:recipe.revision,sourceHash:recipe.sourceHash,origin:recipe.origin,startUrl:recipe.startUrl,allowedOrigins:recipe.allowedOrigins||[recipe.origin],steps,fields:copy(recipe.fields),authBlocks:copy(recipe.authBlocks||[]),values,signin,success:copy(recipe.success),status:'ready',cursor:0,activeStep:null,pendingIndex:null,control:null,pauseReason:null,events:[],createdAt:now(),updatedAt:now()};
+          const authConfigured=recipe.signinRequired!==false&&Boolean(recipe.signinMethods?.length||steps.some(step=>step.op==='auth'||step.authEntry||step.authBlockId||step.siteAction?.startsWith('platform-auth')));
+          const run={id:`run_${randomUUID()}`,compilerVersion:COMPILER_VERSION,bindingVersion:2,recipeId:recipe.id,recipeName:recipe.name,recipeRevision:recipe.revision,sourceHash:recipe.sourceHash,origin:recipe.origin,startUrl:recipe.startUrl,allowedOrigins:recipe.allowedOrigins||[recipe.origin],steps,fields:copy(recipe.fields),authBlocks:copy(recipe.authBlocks||[]),values,signin,success:copy(recipe.success),authState:authConfigured?initialAuthState():null,status:'ready',cursor:0,activeStep:null,pendingIndex:null,control:null,pauseReason:null,events:[],createdAt:now(),updatedAt:now()};
           if(queueJobId)run.queueJobId=queueJobId;
           if(metadata.userId)run.ownerUserId=metadata.userId;
           if(metadata.runnerId)run.runnerId=metadata.runnerId;
           if(metadata.platformAccountId)run.platformAccountId=metadata.platformAccountId;
-          if(metadata.platformAuth)run.platformAuth=copy(metadata.platformAuth);
+          if(metadata.platformAuth){run.platformAuth=copy(metadata.platformAuth);run.authState ||= initialAuthState();}
           if(metadata.workflowBatchId)run.workflowBatchId=metadata.workflowBatchId;
           data.runs[run.id]=run;return run;
         });
@@ -737,7 +792,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
       const url = new URL(req.url,baseUrl);
       const origin = req.headers.origin;
       const extensionOrigin = origin && /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
-      const localOrigin = !origin || origin === baseUrl;
+      const localOrigin = !origin || canonicalLocalOrigin(origin) === baseUrl;
       check(extensionOrigin || localOrigin,403,'Access from another website is not allowed.');
       const oauthCallback=url.pathname==='/api/auth/google/callback';
       check(req.headers['sec-fetch-site'] !== 'cross-site' || extensionOrigin || oauthCallback,403,'Cross-site access is not allowed.');
@@ -996,7 +1051,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
           const listing=await db.listJobs(url,store.data.runs,requestUser?.id,runnerId);
           const diagnostics=await dispatchDiagnostics(db,requestUser?.id,runnerId,baseUrl),scope={userId:requestUser?.id||null,workspaceId:requestUser?.id||'legacy-shared',runnerId:runnerId||null,backendOrigin:baseUrl};
           dispatchLog('jobs_list_response',{...scope,totalVisible:listing.total,pendingJobCount:diagnostics.pendingJobCount,eligibleJobCount:diagnostics.eligibleJobCount,excludedJobs:diagnostics.excludedJobs});
-          return json(res,{...listing,scope,dispatchDiagnostics:diagnostics,items:listing.items.map(job=>({...job,error:clientQueueError(job.error)}))});
+          return json(res,{...listing,scope,dispatchDiagnostics:diagnostics,items:listing.items.map(job=>({...job,error:clientQueueError(job.error),run:job.runId&&store.data.runs[job.runId]?runSummary(store.data.runs[job.runId]):null}))});
         }
         if(path==='/api/workspace/jobs'&&method==='POST'){
           const body=await bodyJson(req);check(body.password===undefined&&body.credentials===undefined,400,'Passwords must never be queued.');
@@ -1208,6 +1263,31 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
         const body=await bodyJson(req,10_000);
         return json(res,credentials.put(run.id,body.password));
       }
+      const authStateMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/auth\/state$/);
+      if(authStateMatch&&method==='POST'){
+        check(authorizedRunner,401,'Only the connected runner can report authentication progress.');
+        const current=getRun(store.data,authStateMatch[1]);assertRunAccess(current);
+        check(!current.requiresRestart&&!terminal.has(current.status),409,'This run cannot continue authentication.');
+        const body=await bodyJson(req,16_000);
+        check(typeof body.transitionId==='string'&&/^[a-zA-Z0-9_-]{8,160}$/.test(body.transitionId),400,'A valid authentication transition ID is required.');
+        check(body.provider==null||['google','email-password'].includes(body.provider),400,'Unsupported authentication provider.');
+        const allowedReasons=new Set(['account','consent','verification','callback','session','user','timeout','cancelled','provider','unknown']);
+        check(body.reason==null||allowedReasons.has(body.reason),400,'Unsupported authentication status reason.');
+        const run=await store.mutate(data=>{
+          const saved=getRun(data,authStateMatch[1]);assertRunAccess(saved);
+          if(saved.authState?.transitionId===body.transitionId)return saved;
+          let next;
+          try{next=applyAuthTransition(saved.authState||initialAuthState(),body,now());}
+          catch(error){check(false,error.code==='AUTH_EVIDENCE_REQUIRED'?422:409,error.message);}
+          if(next.state==='AUTH_SUCCESS'){
+            const verifiedTargets=new Set([saved.platformAuth?.selectors?.ready,...(saved.steps||[]).map(step=>step.authAfterTarget),...(saved.authBlocks||[]).map(block=>block.afterTarget)].filter(value=>typeof value==='string'&&value));
+            check(verifiedTargets.has(body.verifiedTarget),422,'The verified authentication target does not match this platform run.');
+          }
+          saved.authState=next;saved.updatedAt=now();
+          return saved;
+        });
+        return json(res,{ok:true,authState:run.authState});
+      }
       const eventMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/events$/);
       if (eventMatch && method==='POST') {
         check(authorizedRunner,401,'Only the connected runner can report execution.');
@@ -1235,6 +1315,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
             check(index===run.cursor && run.activeStep?.index===index,409,'Step completion does not match the saved checkpoint.');
             run.cursor++;run.activeStep=null;run.pendingIndex=null;run.lastError=null;run.pauseReason=null;
           } else if (body.kind==='paused' || body.kind==='failed') {
+            check(index===run.cursor&&(!run.activeStep||run.activeStep.index===index),409,'The step changed before this failure was saved.');
             run.status=body.kind;run.pauseReason=safeText(body.details?.reason,100)||body.kind;run.lastError=safeText(body.message)||'Stopped at the current step.';
           } else if (['completed','verified','pending_verification'].includes(body.kind)) {
             check(run.cursor===run.steps.length && !run.activeStep,409,'The recording still has uncompleted steps.');
@@ -1262,13 +1343,15 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
         assertRunAccess(getRun(store.data,controlMatch[1]));
         const run=await store.mutate(data=>{
           const r=getRun(data,controlMatch[1]);
-          if (body.action==='cancel') {if (terminal.has(r.status)) return r;r.status='cancelled';r.control='cancel';appendInfo(r,'Cancelled by user.');return r;}
+          if (body.action==='cancel') {if (terminal.has(r.status)) return r;if(r.authState&&!isTerminalAuthState(r.authState.state))r.authState=applyAuthTransition(r.authState,{state:'AUTH_CANCELLED',reason:'cancelled',transitionId:`cancel_${randomUUID()}`},now());r.status='cancelled';r.control='cancel';appendInfo(r,'Cancelled by user.');return r;}
           check(!r.requiresRestart,409,'Open the platform and start a new run with your saved product data.');
           check(!terminal.has(r.status),409,'This run has already ended.');
           if (body.action==='pause') {r.control='pause';if(r.status==='ready')r.status='paused';appendInfo(r,'Pause requested; an in-flight action may finish.');return r;}
           if(body.resolution==='skip') {
-            check(canSkip(r),409,'This step cannot be skipped while its result is uncertain or payment is required.');
-            check(Number.isInteger(body.expectedIndex)&&body.expectedIndex===r.cursor,409,'The step changed. Refresh the run before skipping.');
+            check(Number.isInteger(body.expectedIndex),409,'The step changed. Refresh the run before skipping.');
+            if(body.expectedIndex<r.cursor&&r.events.some(event=>event.kind==='step_skipped'&&event.index===body.expectedIndex))return r;
+            check(canSkip(r),409,'This step cannot be skipped while its result is uncertain, authentication is required, or payment is required.');
+            check(body.expectedIndex===r.cursor,409,'The step changed. Refresh the run before skipping.');
             const step=r.steps[r.cursor];
             const activeStep=r.activeStep?.index===r.cursor;
             const mayHavePartiallyCompleted=activeStep&&!['auth','wait','log','switchTab'].includes(step.op);
@@ -1285,7 +1368,7 @@ export async function createApp({ dataDir = process.env.LAUNCHHUB_DATA_DIR || jo
             r.activeStep=null;r.pendingIndex=null;
           }
           r.control=null;r.status='ready';r.pauseReason=null;r.lastError=null;r.updatedAt=now();return r;
-        });if(body.action==='cancel'&&run.status==='cancelled'&&run.queueJobId){const db=await getWorkspace();await db.cancel(run.queueJobId,run.ownerUserId,store.data.runs,run.runnerId);}if(terminal.has(run.status))credentials.clear(run.id);return json(res,runResponse(run));
+        });if(body.action==='cancel'&&run.status==='cancelled'&&run.queueJobId){const db=await getWorkspace();await db.cancel(run.queueJobId,run.ownerUserId,store.data.runs,run.runnerId);}if(body.action==='resume'&&body.resolution==='skip'&&run.queueJobId){const db=await getWorkspace();await db.heartbeat(run.id,run.ownerUserId,run.cursor,{resume:true,runnerId:run.runnerId});}if(terminal.has(run.status))credentials.clear(run.id);return json(res,runResponse(run));
       }
       const repairMatch=path.match(/^\/api\/runs\/([a-zA-Z0-9_-]+)\/repair$/);
       if(repairMatch && method==='POST') {

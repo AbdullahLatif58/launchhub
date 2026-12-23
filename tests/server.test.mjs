@@ -47,7 +47,7 @@ test('imports a generic recording, validates user data, stores real assets and s
 
 test('strict checkpoints reject omitted, repeated, unauthenticated and fabricated successful steps',async t=>{
   const app=await start(t),r=await recipe(app,`uiv.goto('https://example.com/');\nuiv.page.click('id=submit');`);
-  const run=(await app.request('/api/runs',{recipeId:r.id,values:{}})).data.run;
+  const run=(await app.request('/api/runs',{recipeId:r.id,values:{[r.fields[0].id]:'sample'}})).data.run;
   assert.equal((await app.request(`/api/runs/${run.id}/events`,{eventId:'bad',index:0,kind:'step_started'})).status,401);
   assert.equal((await app.event(run.id,1,'step_started')).status,409);
   assert.equal((await app.event(run.id,0,'completed')).status,409);
@@ -62,6 +62,31 @@ test('strict checkpoints reject omitted, repeated, unauthenticated and fabricate
   assert.equal((await app.event(run.id,2,'verified','fake',{evidence:'made up'})).status,409);
 });
 
+test('backend owns the authentication state machine and requires a protected-target proof for success',async t=>{
+  const app=await start(t),r=await recipe(app,`uiv.goto('https://example.com/submit');\nuiv.page.fill('id=name','sample');`);
+  const created=await app.request('/api/runs',{recipeId:r.id,values:Object.fromEntries(r.fields.map(field=>[field.id,field.defaultValue??'sample']))});
+  const run=created.data.run;
+  assert.ok(run?.id,JSON.stringify(created.data));
+  await app.store.mutate(data=>{data.runs[run.id].platformAuth={selectors:{ready:'id=name'}};data.runs[run.id].steps[1].authAfterTarget='id=name';});
+  const headers={Authorization:`Bearer ${app.store.data.bridgeToken}`};
+  const transition=(state,transitionId,extra={})=>app.request(`/api/runs/${run.id}/auth/state`,{transitionId,state,...extra},{headers});
+  assert.equal((await transition('AUTH_CHECKING_SESSION','auth-state-001')).status,200);
+  assert.equal((await transition('AUTH_CHECKING_SESSION','auth-state-001')).data.authState.state,'AUTH_CHECKING_SESSION','duplicate delivery is idempotent');
+  assert.equal((await transition('AUTH_LOGIN_STARTED','auth-state-002')).status,409,'required-session transition cannot be skipped');
+  assert.equal((await transition('AUTH_REQUIRED','auth-state-003',{reason:'session'})).status,200);
+  assert.equal((await transition('AUTH_LOGIN_STARTED','auth-state-004',{provider:'google'})).status,200);
+  assert.equal((await transition('AUTH_PROVIDER_DETECTED','auth-state-005',{provider:'google'})).status,200);
+  assert.equal((await transition('AUTH_WAITING_FOR_CONSENT','auth-state-006',{provider:'google',reason:'consent'})).status,200);
+  assert.equal((await transition('AUTH_VERIFYING_SESSION','auth-state-007',{provider:'google'})).status,200);
+  assert.equal((await transition('AUTH_SUCCESS','auth-state-008',{provider:'google',evidence:'redirect'})).status,422,'a redirect alone cannot verify authentication');
+  assert.equal((await transition('AUTH_SUCCESS','auth-state-009',{provider:'google',evidence:'protected-target',verifiedTarget:'id=not-configured'})).status,422);
+  const success=await transition('AUTH_SUCCESS','auth-state-010',{provider:'google',evidence:'protected-target',verifiedTarget:'id=name'});
+  assert.equal(success.status,200);assert.equal(success.data.authState.state,'AUTH_SUCCESS');
+  const saved=(await app.request(`/api/runs/${run.id}`)).data;
+  assert.equal(saved.authState.transitionId,'auth-state-010');
+  assert.equal(JSON.stringify(saved.authState).includes('token'),false);
+});
+
 test('paused side effects require explicit resolution and retry controls are idempotent',async t=>{
   const app=await start(t),r=await recipe(app,`uiv.goto('https://example.com/');\nuiv.page.click('id=submit');`);
   const run=(await app.request('/api/runs',{recipeId:r.id,values:{}})).data.run;
@@ -71,6 +96,19 @@ test('paused side effects require explicit resolution and retry controls are ide
   assert.equal((await app.request(`/api/runs/${run.id}/control`,{action:'resume',resolution:'done'})).data.cursor,2);
   assert.equal((await app.request(`/api/runs/${run.id}/control`,{action:'resume',resolution:'done'})).data.cursor,2);
   const done=await app.event(run.id,2,'completed');assert.equal(done.data.status,'completed');
+});
+
+test('Skip Step is available during authentication and persists a skipped cursor without claiming auth success',async t=>{
+  const app=await start(t),r=await recipe(app,`uiv.goto('https://example.com/submit');\nuiv.page.fill('id=name','sample');`);
+  const run=(await app.request('/api/runs',{recipeId:r.id,values:{[r.fields[0].id]:'sample'}})).data.run;
+  await app.store.mutate(data=>{
+    const current=data.runs[run.id];current.steps[0]={...current.steps[0],op:'auth',target:'platform=google',authBlockId:'auth-test'};
+    current.status='paused';current.pauseReason='auth';current.lastError='Checking Website Session';current.authState={state:'AUTH_REQUIRED'};
+  });
+  const result=await app.request(`/api/runs/${run.id}/control`,{action:'resume',resolution:'skip',expectedIndex:0});
+  assert.equal(result.status,200);assert.equal(result.data.cursor,1);assert.equal(result.data.status,'ready');
+  assert.equal(result.data.lastError,null);assert.equal(result.data.authState?.state,'AUTH_REQUIRED');
+  assert.equal(result.data.events.filter(event=>event.kind==='step_skipped'&&event.index===0).length,1);
 });
 
 test('persists progress and files across restart without replaying an in-flight action',async t=>{
@@ -95,6 +133,8 @@ test('recording correction changes a future target and keeps immutable source an
 
 test('local API rejects cross-site calls, rebinding hosts, unpaired extension and missing CSRF header',async t=>{
   const app=await start(t);
+  const localhostAlias=`http://localhost:${new URL(app.base).port}`;
+  assert.equal((await app.request('/api/state',undefined,{headers:{Origin:localhostAlias}})).status,200,'same local dashboard remains valid across localhost and 127.0.0.1');
   assert.equal((await app.request('/api/state',undefined,{headers:{Origin:'https://evil.example'}})).status,403);
   const badHostStatus=await new Promise((resolve,reject)=>{http.get(app.base+'/api/state',{headers:{Host:'evil.example'}},res=>{res.resume();resolve(res.statusCode);}).on('error',reject);});
   assert.equal(badHostStatus,403);

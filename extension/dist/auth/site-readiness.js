@@ -1,3 +1,5 @@
+import {DEFAULT_AUTH_POLICY} from './state-machine.js';
+
 const sessionTargetsFor = host => {
   if (host === 'findasaas.com') return ['findasaas=new-listing','findasaas=listing-form'];
   if (host === 'shipgrowth.dev') return ['shipgrowth=session'];
@@ -13,7 +15,7 @@ export async function findAuthenticatedSiteTarget(driver, ready, preferredTarget
   const targets = [...new Set([...sessionTargetsFor(host), ...preferredTargets, ready]
     .filter(value => typeof value === 'string' && value))];
   if (typeof driver.waitForAuthPageReady === 'function') {
-    const page = await driver.waitForAuthPageReady(8000);
+    const page = await driver.waitForAuthPageReady(driver.platformAuth?.authenticationPolicy?.pageReadyTimeoutMs||DEFAULT_AUTH_POLICY.pageReadyTimeoutMs);
     if (!page) return {status:'uncertain',context:null,verifiedTarget:ready,reason:'page-not-ready'};
   }
   for (const target of targets) {

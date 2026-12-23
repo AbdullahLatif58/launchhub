@@ -56,7 +56,7 @@ test('three distinct tags and real assets bind to all recorded additions; first-
   assert.equal(run.signin.firstTime,true);assert.equal(run.steps.length,43);assert.equal(run.steps.at(-1).target,'findasaas=create-listing');
   assert.deepEqual(run.steps.filter(s=>s.siteAction==='tag-add').map(s=>valueForStep(s,run.values)),['One','Two','Three']);
 });
-test('explicit skip records one omitted step, advances once, rejects stale clicks, and does not claim completion',async t=>{
+test('explicit skip records one omission, advances once, and repeated delivery is idempotent',async t=>{
   const app=await appFor(t,false);
   const saved=await app.req('/api/recordings',{source:"uiv.goto('https://example.test/');\nuiv.page.click('id=next');\nuiv.page.click('id=done');"},'operator');
   assert.equal(saved.status,201);const recipeId=saved.data.recipes[0].id;
@@ -66,7 +66,8 @@ test('explicit skip records one omitted step, advances once, rejects stale click
   assert.equal((await app.req(route)).data.canSkip,true);
   const skip=await app.req(route+'/control',{action:'resume',resolution:'skip',expectedIndex:1});assert.equal(skip.status,200);assert.equal(skip.data.cursor,2);assert.equal(skip.data.skippedCount,1);
   assert.equal(skip.data.events.find(e=>e.kind==='step_skipped').index,1);assert.equal(skip.data.events.filter(e=>e.kind==='step_completed').length,1);
-  assert.equal((await app.req(route+'/control',{action:'resume',resolution:'skip',expectedIndex:1})).status,409);
+  const duplicate=await app.req(route+'/control',{action:'resume',resolution:'skip',expectedIndex:1});
+  assert.equal(duplicate.status,200);assert.equal(duplicate.data.cursor,2);assert.equal(duplicate.data.skippedCount,1);
 });
 test('auth and verification cannot be skipped',async t=>{
   const app=await appFor(t,false);

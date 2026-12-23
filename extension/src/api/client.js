@@ -19,8 +19,11 @@ export function createApiClient({getConfig,ready=()=>{},onUnauthorized=async()=>
     await ready();
     let config=getConfig();
     if(!config)throw new Error('Open LaunchHub and sign in to connect the extension.');
-    let authRetried=false,networkRetried=false;
-    const retryable=method==='GET'||path==='/api/runner/heartbeat'||/^\/api\/runs\/[^/]+\/events$/.test(path)||(path==='/api/runner/submit'&&typeof body?.requestId==='string');
+    let authRetried=false,networkRetried=false,eventRetried=false;
+    const idempotentEvent=method==='POST'&&/^\/api\/runs\/[^/]+\/events$/.test(path)&&typeof body?.eventId==='string';
+    const idempotentSkip=method==='POST'&&/^\/api\/runs\/[^/]+\/control$/.test(path)&&body?.action==='resume'&&body?.resolution==='skip'&&Number.isInteger(body?.expectedIndex);
+    const idempotentAuthState=method==='POST'&&/^\/api\/runs\/[^/]+\/auth\/state$/.test(path)&&typeof body?.transitionId==='string';
+    const retryable=method==='GET'||path==='/api/runner/heartbeat'||idempotentEvent||idempotentSkip||idempotentAuthState||(path==='/api/runner/submit'&&typeof body?.requestId==='string');
     while(true){
       const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),20000);
       try{
@@ -36,6 +39,9 @@ export function createApiClient({getConfig,ready=()=>{},onUnauthorized=async()=>
         if(!response.ok){let payload={};try{payload=await response.json();}catch{}throw Object.assign(new Error(payload.error||`The local server returned ${response.status}.`),{status:response.status,details:payload.details});}
         return raw?response:response.json();
       }catch(error){
+        if((idempotentEvent||idempotentSkip||idempotentAuthState)&&!eventRetried&&[408,429,500,502,503,504].includes(error.status)){
+          eventRetried=true;await new Promise(resolve=>setTimeout(resolve,120));continue;
+        }
         if(error.name==='AbortError'||error instanceof TypeError){
           if(retryable&&!networkRetried){networkRetried=true;await new Promise(resolve=>setTimeout(resolve,250));continue;}
           throw new Error('LaunchHub is temporarily unavailable. Reconnecting…');

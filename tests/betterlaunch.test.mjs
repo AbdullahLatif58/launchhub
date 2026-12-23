@@ -4,7 +4,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createApp} from '../server/app.mjs';
-import {submissionPlatforms,configureSubmissionPlatform,stripBetterLaunchOriginalSubmit} from '../server/platforms/adapters/sites/submission-platforms.mjs';
+import {submissionPlatforms,configureSubmissionPlatform,fixBetterLaunchWorkflowV224,BETTERLAUNCH_LOGIN_BUTTON_XPATH,stripBetterLaunchOriginalSubmit} from '../server/platforms/adapters/sites/submission-platforms.mjs';
 import {syncRecordingToPrisma,computeChecksum} from '../server/recordings/prisma-recordings.mjs';
 
 const finalTarget='xpath=/html/body/main/div/div[3]/div[2]/div/div/form/button';
@@ -35,17 +35,41 @@ function oldRecipe(){return {
   savedValues:{website:'https://saved.example/'}
 };}
 
-test('new BetterLaunch config has auth gate, dynamic logo upload, automatic form entry, and no original final submit',()=>{
+test('new BetterLaunch config has a guarded exact login button, one logo step, and 18 preserved workflow steps',()=>{
   const recipe={id:'recipe-new-betterlaunch',revision:1};
   configureSubmissionPlatform(recipe,submissionPlatforms.find(item=>item.id==='betterlaunch'));
-  assert.equal(recipe.steps.length,20);
+  assert.equal(recipe.steps.length,18);
   assert.equal(recipe.steps[1].siteAction,'betterlaunch-login-entry');
+  assert.equal(recipe.steps[1].target,BETTERLAUNCH_LOGIN_BUTTON_XPATH);
+  assert.equal(recipe.steps[1].recordedTarget,BETTERLAUNCH_LOGIN_BUTTON_XPATH);
+  assert.equal(recipe.steps[1].recordedCommand,`uiv.page.click('${BETTERLAUNCH_LOGIN_BUTTON_XPATH}');`);
   assert.equal(recipe.steps[2].siteAction,'platform-auth');
   assert.equal(recipe.steps[5].siteAction,'betterlaunch-open-form');
-  assert.deepEqual(recipe.steps.slice(10,13).map(step=>step.siteAction),['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm']);
+  assert.deepEqual(recipe.steps.slice(10,13).map(step=>step.id),['betterlaunch-logo-upload','betterlaunch-s10','betterlaunch-s11']);
+  assert.equal(recipe.steps.some(step=>['betterlaunch-logo-dialog','betterlaunch-logo-confirm'].includes(step.id)),false);
+  assert.equal(recipe.steps.at(-1).id,'betterlaunch-s16');
   assert.equal(recipe.fields.find(field=>field.id==='logo').productKey,'logo');
   assert.equal(recipe.fields.find(field=>field.id==='logo').required,false);
-  assert.equal(recipe.steps.some(step=>step.target===finalTarget),false);
+  assert.equal(recipe.steps.at(-1).target,finalTarget);
+});
+
+test('BetterLaunch v11 update removes only original steps 12 and 13 and preserves step 14 onward',()=>{
+  const recipe={id:'recipe-betterlaunch-v11',revision:12};
+  configureSubmissionPlatform(recipe,submissionPlatforms.find(item=>item.id==='betterlaunch'));
+  const duplicate={id:'betterlaunch-logo-dialog',op:'click',target:'betterlaunch=logo-confirm',siteAction:'betterlaunch-logo-confirm'};
+  const skipped={id:'betterlaunch-logo-confirm',op:'log',message:'Automatically skipped the duplicate BetterLaunch logo confirmation.'};
+  recipe.steps.splice(11,0,duplicate,skipped);
+  recipe.revision=12;
+  recipe.betterLaunchWorkflowV2=true;recipe.betterLaunchWorkflowV224=false;
+  const before=structuredClone(recipe.steps);
+  assert.equal(fixBetterLaunchWorkflowV224(recipe),true);
+  assert.equal(recipe.revision,13);
+  assert.equal(recipe.steps.length,18);
+  assert.equal(recipe.steps.some(step=>step.id==='betterlaunch-logo-dialog'||step.id==='betterlaunch-logo-confirm'),false);
+  assert.deepEqual(recipe.steps[11],{...before[13],line:12,phase:'submission'});
+  assert.deepEqual(recipe.steps.slice(12).map(step=>step.id),before.slice(14).map(step=>step.id));
+  assert.equal(recipe.steps[1].recordedTarget,BETTERLAUNCH_LOGIN_BUTTON_XPATH);
+  assert.equal(recipe.executionChecksum,computeChecksum(recipe.steps));
 });
 
 test('BetterLaunch import sanitation removes only the exact original final submit action',()=>{
@@ -79,16 +103,17 @@ test('existing BetterLaunch database recording is backed up, versioned, migrated
   t.after(async()=>{await app?.store.settled();app?.server.emit('close');});
   const migrated=app.store.data.recipes[recipe.id],backup=JSON.parse(await readFile(join(dir,'store.before-betterlaunch-workflow-v2.2.0.json'),'utf8'));
   assert.deepEqual(backup.recipes[recipe.id].steps,beforeSteps);
-  assert.equal(migrated.revision,recipe.revision+1);
+  assert.equal(migrated.revision,recipe.revision+2);
   assert.deepEqual(app.store.data.recipeVersions[`${recipe.id}:${recipe.revision}`],backup.recipes[recipe.id]);
-  assert.equal(migrated.steps.length,20);
-  assert.equal(migrated.steps.some(step=>step.id==='betterlaunch-s17'||step.target===finalTarget),false);
+  assert.equal(migrated.steps.length,18);
+  assert.equal(migrated.steps.some(step=>step.id==='betterlaunch-s17'),false);
+  assert.equal(migrated.steps.at(-1).target,finalTarget);
   assert.deepEqual(migrated.steps.slice(0,6).map(step=>step.siteAction||step.op),['goto','betterlaunch-login-entry','platform-auth','platform-auth-check','platform-auth-check','betterlaunch-open-form']);
-  assert.deepEqual(migrated.steps.slice(10,13).map(step=>step.siteAction),['betterlaunch-logo-upload','betterlaunch-logo-dialog','betterlaunch-logo-confirm']);
-  assert.equal(migrated.steps[13].id,'betterlaunch-s10','logo actions were inserted before the captured original step 10');
+  assert.deepEqual(migrated.steps.slice(10,13).map(step=>step.id),['betterlaunch-logo-upload','betterlaunch-s10','betterlaunch-s11']);
+  assert.equal(migrated.steps[11].message,'Automatically skipped the obsolete BetterLaunch logo form wait.');
   assert.deepEqual(migrated.steps.filter(step=>beforeSteps.some(original=>original.id===step.id)).map(step=>step.id),beforeSteps.slice(0,-1).map(step=>step.id));
   assert.equal(migrated.fields.find(field=>field.id==='logo').productKey,'logo');
-  assert.equal(migrated.fields.find(field=>field.id==='logo').required,false);
+  assert.equal(migrated.fields.find(field=>field.id==='logo').required,true);
   assert.equal(app.store.data.runs['old-betterlaunch-run'].requiresRestart,true);
   assert.equal(app.store.data.runs['old-betterlaunch-run'].status,'paused');
   assert.equal(app.store.data.sources[migrated.sourceId].source.includes(finalTarget),false);
@@ -100,6 +125,6 @@ test('existing BetterLaunch database recording is backed up, versioned, migrated
     savedValue:{async upsert(){}},
   };
   const result=await syncRecordingToPrisma(prisma,migrated);
-  assert.equal(result.stepCount,20);assert.equal(result.stepsChecksum,computeChecksum(migrated.steps));
-  assert.equal(synced.steps.length,20);assert.equal(synced.steps.some(step=>step.target===finalTarget),false);
+  assert.equal(result.stepCount,18);assert.equal(result.stepsChecksum,computeChecksum(migrated.steps));
+  assert.equal(synced.steps.length,18);assert.equal(synced.steps.at(-1).target,finalTarget);
 });

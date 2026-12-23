@@ -1,3 +1,4 @@
+import {DEFAULT_AUTH_POLICY} from '../../../extension/src/auth/state-machine.js';
 const modes=new Set(['session','google','email-password']);
 const flows=new Set(['session','login','signup']);
 const hostname=recipe=>{try{return new URL(recipe.origin).hostname.replace(/^www\./,'').toLowerCase();}catch{return '';}};
@@ -10,6 +11,8 @@ const platformAuthDefaults={
 export function platformAuthConfiguration(recipe){
   const host=hostname(recipe),step=(recipe.steps||[]).find(item=>item.op==='auth'&&item.auth),auth=step?.auth||recipe.platformAuth||recipe.auth||{};
   const defaults=platformAuthDefaults[host]||{};
+  const loginEntry=(recipe.steps||[]).find(item=>item.siteAction==='platform-login-entry'||item.authEntry);
+  const googleEntry=(recipe.steps||[]).find(item=>item.siteAction==='platform-google-entry');
   const recordedGoogle=Boolean(auth.google||step?.target==='platform=google'||(recipe.steps||[]).some(item=>item.op==='auth'&&(item.target==='platform=google'||item.auth===true&&/yDmH0d|accounts\.google\.com/i.test(item.target||''))));
   const supportedMethods=recipe.signinRequired===false?['session']:[...(recipe.signinMethods|| (recordedGoogle?['google']:[]))];
   const extraSteps=Array.isArray(recipe.authBlocks)?recipe.authBlocks:Array.isArray(auth.extraSteps)?auth.extraSteps:[];
@@ -17,9 +20,10 @@ export function platformAuthConfiguration(recipe){
     platformId:recipe.id,platformKey:host,host,origin:recipe.origin,
     loginUrl:auth.loginUrl||auth.probe||recipe.startUrl||recipe.origin,
     signupUrl:auth.signupUrl||auth.signup||null,
-    selectors:Object.freeze({openLogin:auth.openLogin||defaults.openLogin||null,google:auth.google||defaults.google||'platform=google',ready:auth.ready||step?.authAfterTarget||null,emailInput:auth.emailInput||auth.emailSelector||null,passwordInput:auth.passwordInput||auth.passwordSelector||null,confirmationInput:auth.confirmationInput||auth.confirmationSelector||null,loginButton:auth.loginButton||auth.loginSelector||null,signupButton:auth.signupButton||auth.signupSelector||null}),
+    selectors:Object.freeze({openLogin:auth.openLogin||defaults.openLogin||loginEntry?.target||null,google:auth.google||defaults.google||googleEntry?.target||'platform=google',ready:auth.ready||step?.authAfterTarget||(recipe.steps||[]).find(item=>item.authAfterTarget)?.authAfterTarget||null,emailInput:auth.emailInput||auth.emailSelector||null,passwordInput:auth.passwordInput||auth.passwordSelector||null,confirmationInput:auth.confirmationInput||auth.confirmationSelector||null,loginButton:auth.loginButton||auth.loginSelector||null,signupButton:auth.signupButton||auth.signupSelector||null}),
     extraSteps:Object.freeze(extraSteps.map(block=>typeof block==='string'?{id:block}:({id:block.id,entryStepIds:[...(block.entryStepIds||[])],authStepIds:[...(block.authStepIds||[])],afterTarget:block.afterTarget||null}))),
     google:Object.freeze({accountSelection:'exact-email',continue:'verified-basic-identity',callbackOrigin:recipe.origin}),
+    authenticationPolicy:DEFAULT_AUTH_POLICY,
     supportedMethods:Object.freeze(supportedMethods),
   });
 }

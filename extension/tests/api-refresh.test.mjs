@@ -29,3 +29,40 @@ test('a network failure during refresh preserves the saved session for recovery'
     assert.equal(cleared,0);
   }finally{globalThis.fetch=original;}
 });
+
+test('an event acknowledgement retries a transient server failure with the same idempotency key',async()=>{
+  const original=globalThis.fetch,requests=[];let attempts=0;
+  globalThis.fetch=async(_url,options)=>{
+    requests.push(JSON.parse(options.body));
+    if(++attempts===1)return json({error:'temporary'},503);
+    return json({ok:true});
+  };
+  try{
+    const api=createApiClient({getConfig:()=>({baseUrl:'http://127.0.0.1:3000',token:'runner-token'})});
+    const payload={eventId:'stable-event-id',kind:'step_completed',index:2};
+    assert.deepEqual(await api('/api/runs/run-1/events',{method:'POST',body:payload}),{ok:true});
+    assert.equal(attempts,2);assert.deepEqual(requests,[payload,payload]);
+  }finally{globalThis.fetch=original;}
+});
+
+test('skip control retries are safe with the same expected step index',async()=>{
+  const original=globalThis.fetch,requests=[];let attempts=0;
+  globalThis.fetch=async(_url,options)=>{requests.push(JSON.parse(options.body));return ++attempts===1?json({error:'temporary'},503):json({cursor:3});};
+  try{
+    const api=createApiClient({getConfig:()=>({baseUrl:'http://127.0.0.1:3000',token:'runner-token'})});
+    const body={action:'resume',resolution:'skip',expectedIndex:2};
+    assert.deepEqual(await api('/api/runs/run-1/control',{method:'POST',body}),{cursor:3});
+    assert.equal(attempts,2);assert.deepEqual(requests,[body,body]);
+  }finally{globalThis.fetch=original;}
+});
+
+test('backend auth-state acknowledgement retries the same transition without replaying a browser action',async()=>{
+  const original=globalThis.fetch,requests=[];let attempts=0;
+  globalThis.fetch=async(_url,options)=>{requests.push(JSON.parse(options.body));return ++attempts===1?json({error:'temporary'},503):json({authState:{state:'AUTH_WAITING_FOR_REDIRECT'}});};
+  try{
+    const api=createApiClient({getConfig:()=>({baseUrl:'http://127.0.0.1:3000',token:'runner-token'})});
+    const body={transitionId:'auth-transition-0001',state:'AUTH_WAITING_FOR_REDIRECT',provider:'google',reason:'callback'};
+    assert.equal((await api('/api/runs/run-1/auth/state',{method:'POST',body})).authState.state,'AUTH_WAITING_FOR_REDIRECT');
+    assert.equal(attempts,2);assert.deepEqual(requests,[body,body]);
+  }finally{globalThis.fetch=original;}
+});
